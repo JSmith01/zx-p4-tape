@@ -1,0 +1,41 @@
+TOOLS_PATH := $(abspath ../zx3d/.tools)
+PYTHON ?= python3
+SJASMPLUS ?= $(TOOLS_PATH)/sjasmplus/sjasmplus
+ZESARUX ?= $(TOOLS_PATH)/zesarux/zesarux
+export SJASMPLUS
+
+# Default library build for programs that link binaries rather than INCLUDE
+# the source: see docs/integration.md for every option.
+P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
+
+.PHONY: all lib example timing test test-quick clean
+
+all: lib example
+
+lib:
+	$(PYTHON) tools/p4build.py $(P4BUILD_ARGS) -o build/p4
+
+example:
+	$(PYTHON) example/make_example.py --sjasmplus "$(SJASMPLUS)"
+
+# Only after changing src/p4fast.asm's timing paths: see tools/gen_timing.py.
+timing:
+	$(PYTHON) tools/gen_timing.py
+
+test:
+	$(PYTHON) sim/test_z80.py
+	$(PYTHON) tests/test_p4tape.py
+	$(PYTHON) tests/test_loader.py
+	$(PYTHON) tests/test_p4save.py
+	$(PYTHON) tests/test_roundtrip.py
+	$(PYTHON) tests/test_build.py
+	$(PYTHON) tests/test_example.py
+
+test-quick:
+	$(PYTHON) tests/test_p4tape.py
+	$(PYTHON) tests/test_p4save.py --quick
+	$(PYTHON) tests/test_roundtrip.py
+	$(PYTHON) tests/test_build.py
+
+clean:
+	rm -rf build

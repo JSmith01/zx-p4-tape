@@ -1,0 +1,286 @@
+"""The loader on the Z80 core: every build option, exact lengths, parity,
+resume, guided rewinds, the hook, arguments, registers, other blocks, the
+threshold eye, a worn deck on four Spectrum models.
+
+    python3 tests/test_loader.py            # about 3 minutes on 10 cores
+"""
+
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+import random
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'sim'), str(ROOT / 'tools')]
+
+import channel                                          # noqa: E402
+import harness                                          # noqa: E402
+from harness import Options                             # noqa: E402
+import p4format                                         # noqa: E402
+
+CLOCK = channel.CLOCK_128
+ID = 0xa4
+
+
+def pulses(data, group, opt, block_id=ID):
+    return p4format.block_pulses(data, block_id, group, p4format.PROFILES[str(opt.profile)])
+
+
+def ideal(p, clock=CLOCK):
+    return channel.ideal(p, clock=clock)
+
+
+def chunk_spans(data, group, opt):
+    """Pulse index ranges of each chunk's frame, in tape order."""
+    out, k = [], 0
+    for n, (index, _) in enumerate(p4format.chunks(data, group)):
+        k += (p4format.LEAD_PILOT if n == 0 else p4format.CHUNK_PILOT) + 2
+        out.append((index, k, k + 261 * 8))
+        k += 261 * 8
+    return out
+
+
+def erase(signal, p, spans, ms=30):
+    """A damaged spot: lose every edge for `ms` in the middle of each pulse range."""
+    edges, first, end = signal
+    t = [sum(p[:i]) * CLOCK / p4format.CLOCK + 0.3 * CLOCK for i in range(len(p) + 1)]
+    half = ms / 2000 * CLOCK
+    bad = [((t[a] + t[b]) / 2 - half, (t[a] + t[b]) / 2 + half) for a, b in spans]
+    kept = [e for e in edges if not any(lo <= e <= hi for lo, hi in bad)]
+    if (len(edges) - len(kept)) % 2:                     # keep the level sequence sane
+        kept = kept[:-1]
+    return kept, first, end
+
+
+def join(*signals, gap=1.5):
+    """Play signals one after another with gap seconds of silence."""
+    edges, end = [], 0.0
+    first = signals[0][1]
+    offset = 0.0
+    for e, f, stop in signals:
+        if edges and (len(edges) % 2) != (f != first):  # keep the level continuous
+            pass
+        edges += [x + offset for x in e]
+        offset += stop + gap * CLOCK
+        end = offset
+    return edges, first, end
+
+
+def payload(n, seed=0):
+    return random.Random(n * 31 + seed).randbytes(n)
+
+
+# ---------------------------------------------------------------- the checks
+
+def clean(job):
+    opt, n, group = job
+    data = payload(n)
+    dest = 0x5ff3                                        # odd, unaligned
+    r = harness.load(ideal(pulses(data, group, opt)), n, ID, group, opt, dest=dest,
+                     regs={})
+    # the bytes either side must be untouched (the harness leaves memory zero)
+    around = r.mem(dest - 16, 16) + r.mem(dest + n, 16)
+    ok = r.status == 0 and r.carry and r.mem(dest, n) == data and around == bytes(32)
+    return f'clean {opt} n={n} g={group}', ok, f'status {r.status} got {r.var("got")}/{r.var("total")}'
+
+
+def eye(job):
+    """Every decision on a clean tape at least `need` counts from a threshold."""
+    opt, need = job
+    data = payload(4096, 1)
+    sig = ideal(pulses(data, 8, opt))
+    cpu, sym = harness.make_cpu(sig, opt)
+    cpu.sp = harness.STACK
+    cpu.ix, cpu.d, cpu.e, cpu.a, cpu.c = 0x4000, 4096 >> 8, 0, ID, 8
+    cpu.pc = sym['stub_load']
+    stops = frozenset({sym['p4.decide'], sym['stub_load'] + 3})
+    want = []
+    for index, body in p4format.chunks(data, 8):
+        for b in p4format.frame(ID, index, body):
+            want += [b >> s & 3 for s in (6, 4, 2, 0)]
+    worst = 99
+    k = 0
+    while cpu.run(stops, sig[2] + 4 * CLOCK) == sym['p4.decide']:
+        t = [cpu.mem[sym[f'p4.t{j}'] + 1] for j in (1, 2, 3)]
+        b = cpu.b
+        if k < len(want):
+            for j, th in enumerate(t):
+                worst = min(worst, (b - th + 0.5) if want[k] > j else (th - 0.5 - b))
+        k += 1
+        cpu.step()
+    return f'eye {opt}', worst >= need and k == len(want), f'worst {worst} decisions {k}/{len(want)}'
+
+
+def worn(job):
+    machine, seed = job
+    opt = Options()
+    data = payload(4096, seed)
+    deck = channel.WORN.but(clock=channel.CLOCK_48 if machine in ('48k', 'pentagon') else CLOCK)
+    sig = channel.play(pulses(data, 8, opt), deck, seed=seed)
+    r = harness.load(sig, 4096, ID, 8, opt, dest=0x4000, machine=machine,
+                     phase=random.Random(seed).randrange(70908))
+    ok = r.status == 0 and r.mem(0x4000, 4096) == data
+    return f'worn deck on {machine} seed {seed}', ok, f'status {r.status} fixed {r.var("fixed")}'
+
+
+def parity_one():
+    opt = Options()
+    data = payload(3000, 2)
+    p = pulses(data, 4, opt)
+    spans = [s for s in chunk_spans(data, 4, opt) if s[0] == 5]          # data chunk 5
+    r = harness.load(erase(ideal(p), p, [s[1:] for s in spans]), 3000, ID, 4, opt)
+    ok = r.status == 0 and r.mem(0x6000, 3000) == data and r.var('fixed') == 1
+    return 'parity rebuilds one lost chunk', ok, f'status {r.status} fixed {r.var("fixed")}'
+
+
+def parity_last():
+    """The last, short chunk lost: rebuilt from parity to its exact length."""
+    opt = Options()
+    data = payload(2600, 3)                                              # chunk 10 holds 40 bytes
+    p = pulses(data, 4, opt)
+    spans = [s for s in chunk_spans(data, 4, opt) if s[0] == 10]
+    r = harness.load(erase(ideal(p), p, [s[1:] for s in spans]), 2600, ID, 4, opt, dest=0x6010)
+    ok = (r.status == 0 and r.mem(0x6010, 2600) == data and r.var('fixed') == 1
+          and r.mem(0x6010 + 2600, 32) == bytes(32))
+    return 'parity rebuilds the short last chunk exactly', ok, f'status {r.status}'
+
+
+def parity_two_then_resume():
+    opt = Options()
+    data = payload(3000, 4)
+    p = pulses(data, 4, opt)
+    spans = [s[1:] for s in chunk_spans(data, 4, opt) if s[0] in (4, 6)]  # same group
+    first = harness.load(erase(ideal(p), p, spans), 3000, ID, 4, opt)
+    again = harness.load(ideal(p), 3000, ID, 4, opt, resume_from=first)
+    ok = (first.status == 1 and not first.carry and again.status == 0
+          and again.mem(0x6000, 3000) == data)
+    return 'two lost in a group fail, a second pass resumes', ok, f'{first.status} then {again.status}'
+
+
+def guided_rewind():
+    opt = Options(guided=1, parity=0)
+    data = payload(3000, 5)
+    p = pulses(data, 0, opt)
+    spans = [s[1:] for s in chunk_spans(data, 0, opt) if s[0] == 2]
+    tape = join(erase(ideal(p), p, spans), ideal(p))
+    r = harness.load(tape, 3000, ID, 0, opt)
+    ok = r.status == 0 and r.mem(0x6000, 3000) == data and 1 in r.hints_seen
+    return 'guided: asks to rewind, then finishes on the next pass', ok, \
+        f'status {r.status} hook events {sorted(set(r.hook_events))}'
+
+
+def guided_parity_no_rewind():
+    opt = Options(guided=1)
+    data = payload(3000, 6)
+    p = pulses(data, 4, opt)
+    spans = [s[1:] for s in chunk_spans(data, 4, opt) if s[0] == 1]
+    r = harness.load(erase(ideal(p), p, spans), 3000, ID, 4, opt)
+    ok = r.status == 0 and r.mem(0x6000, 3000) == data and not r.hints_seen & {1, 3}
+    return 'guided with parity: one loss needs no rewind', ok, f'status {r.status}'
+
+
+def guided_big(job):
+    """32 KB guided, chunks back to back: the evaluation must fit in a pilot."""
+    group, damage = job
+    opt = Options(guided=1, parity=1)
+    data = payload(32768, group)
+    p = pulses(data, group, opt)
+    sig = ideal(p)
+    if damage:                                   # lose chunk 70, then play the tape again
+        spans = [s[1:] for s in chunk_spans(data, group, opt) if s[0] == 70]
+        sig = join(erase(sig, p, spans), sig)
+    r = harness.load(sig, 32768, ID, group, opt, dest=0x0000)   # the simulated RAM is flat
+    asked = bool(r.hints_seen & {1, 3})
+    ok = r.status == 0 and r.mem(0, 32768) == data and asked == (damage and not group)
+    return f'guided 32 KB, group {group}, damage {damage}', ok, \
+        f'status {r.status} got {r.var("got")}/{r.var("total")} hints {sorted(r.hints_seen)}'
+
+
+def args():
+    opt = Options()
+    sig = ideal(pulses(payload(10), 0, opt))
+    results = []
+    for n, group, o in ((0, 0, opt), (32769, 0, opt), (3000, 128, opt), (3000, 4, Options(parity=0)),
+                        (256 * 40, 1, opt)):                             # 40 groups > 16
+        r = harness.load(sig, n, ID, group, o, extra_seconds=0.5)
+        results.append(r.status == 2 and not r.carry)
+    return 'bad arguments return 2', all(results), str(results)
+
+
+def registers():
+    opt = Options()
+    data = payload(300)
+    regs = {'iy': 0x5c3a, 'h_': 0x27, 'l_': 0x58, 'b_': 0x12, 'c_': 0x34, 'd_': 0x56, 'e_': 0x78,
+            'a_': 0x9a, 'f_': 0xbc, 'iff1': 1, 'iff2': 1}
+    r = harness.load(ideal(pulses(data, 0, opt)), 300, ID, 0, opt, dest=0x7000, regs=regs)
+    c = r.cpu
+    kept = (c.ix == 0x7000 and c.iy == 0x5c3a and (c.h_, c.l_, c.b_, c.c_, c.d_, c.e_, c.a_, c.f_)
+            == (0x27, 0x58, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc) and c.iff1 == 1)
+    return 'keeps IX, IY, the alternate set and interrupts on', r.status == 0 and kept, \
+        f'ix {c.ix:04x} iy {c.iy:04x} hl\' {c.h_:02x}{c.l_:02x} iff1 {c.iff1}'
+
+
+def hook_abort():
+    opt = Options(abort_after=2)
+    data = payload(3000)
+    r = harness.load(ideal(pulses(data, 0, opt)), 3000, ID, 0, opt)
+    return 'the hook can stop the load', r.status == 3 and r.var('got') == 2, f'status {r.status}'
+
+
+def other_block():
+    opt = Options()
+    a, b = payload(1000, 7), payload(1000, 8)
+    tape = join(ideal(pulses(a, 0, opt, 0xa5)), ideal(pulses(b, 0, opt, ID)))
+    r = harness.load(tape, 1000, ID, 0, opt)
+    ok = (r.status == 0 and r.mem(0x6000, 1000) == b and 3 in r.hook_events
+          and r.var('seen_id') == ID and r.var('seen_index') == 3)
+    return 'skips another block id, telling the hook', ok, \
+        f'status {r.status} events {sorted(set(r.hook_events))} seen {r.var("seen_id"):02x}/{r.var("seen_index")}'
+
+
+def single(fn):
+    return fn()
+
+
+def main():
+    jobs = []
+    for profile in (570, 855, 427):
+        for track in (0, 1):
+            for parity in (0, 1):
+                for guided in (0, 1):
+                    opt = Options(profile=profile, track=track, parity=parity, guided=guided)
+                    for n in (1, 257, 3000):
+                        for g in ((0, 3) if parity else (0,)):
+                            jobs.append((clean, (opt, n, g)))
+    for profile in (570, 855, 427):
+        for track in (0, 1):
+            jobs.append((eye, (Options(profile=profile, track=track), 4)))
+    for machine in ('48k', '128k', 'plus3', 'pentagon'):
+        for seed in range(2):
+            jobs.append((worn, (machine, seed)))
+    for job in ((0, True), (8, False)):              # about 5 minutes each
+        jobs.append((guided_big, job))
+    for fn in (parity_one, parity_last, parity_two_then_resume, guided_rewind, guided_parity_no_rewind,
+               args, registers, hook_abort, other_block):
+        jobs.append((single, fn))
+    for opt in {j[1][0] for j in jobs if j[0] is clean}:
+        harness.build(opt)
+    with ProcessPoolExecutor() as pool:
+        futures = [pool.submit(fn, arg) for fn, arg in jobs]
+        failed = 0
+        for f in futures:
+            name, ok, detail = f.result()
+            if not ok:
+                failed += 1
+            if not ok or fn_verbose(name):
+                print(('ok   ' if ok else 'FAIL ') + name + '  ' + detail)
+    print(f'{len(jobs) - failed}/{len(jobs)} passed')
+    sys.exit(1 if failed else 0)
+
+
+def fn_verbose(name):
+    return not name.startswith('clean')
+
+
+if __name__ == '__main__':
+    main()
