@@ -197,14 +197,24 @@ def _tokenize(body):
     return bytes(out)
 
 
-def basic_program(text):
+def basic_program(text, rem_code=None):
     """Tokenize lines like `10 CLEAR VAL "32767": LOAD "" CODE` into the
     program bytes of a BASIC file (no variables).
 
     Spaces outside strings and REM text are dropped, as keywords are tokens;
     one space after REM is the separator and is dropped, the rest is kept.
-    Keywords are matched case-insensitively as whole words."""
+    Keywords are matched case-insensitively as whole words.
+
+    rem_code maps line numbers to raw bytes: each becomes a line `REM` and
+    those bytes, often machine code. Its first byte is 5 bytes after the
+    start of the line: line number, length, REM token."""
     lines = {}
+    for num, code in (rem_code or {}).items():
+        if not 1 <= num <= 9999:
+            raise ValueError(f'line number {num} out of range')
+        lines[num] = bytes([TOKENS['REM']]) + bytes(code) + b'\x0d'
+        if len(lines[num]) > 0xffff:
+            raise ValueError(f'line {num} is too long')
     for raw in text.splitlines():
         if not raw.strip():
             continue
@@ -223,10 +233,10 @@ def basic_program(text):
     return bytes(out)
 
 
-def basic_blocks(name, text, autostart=None):
+def basic_blocks(name, text, autostart=None, rem_code=None):
     """[header, data] blocks of a BASIC program that starts at line `autostart`
-    (or does not autostart)."""
-    prog = basic_program(text)
+    (or does not autostart). rem_code as for basic_program."""
+    prog = basic_program(text, rem_code)
     return [header_block(0, name, len(prog),
                          0x8000 if autostart is None else autostart, len(prog)),
             data_block(prog)]

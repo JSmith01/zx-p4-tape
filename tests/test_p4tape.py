@@ -285,6 +285,17 @@ def test_basic_tokens():
             + b':' + bytes([0xf9, 0xc0, 0xb0]) + b'"32768"' + b'\r')
     assert prog == bytes([0, 10, len(body), 0]) + body, prog.hex()
 
+    # raw bytes in a REM line, CR and all, ahead of the text lines
+    code = bytes([0x01, 0x0d, 0xea, 0xff])
+    prog = zxtap.basic_program('2 RUN', rem_code={1: code})
+    assert prog == bytes([0, 1, 6, 0, 0xea]) + code + b'\r' + bytes([0, 2, 2, 0, 0xf7]) + b'\r', prog.hex()
+    try:
+        zxtap.basic_program('1 RUN', rem_code={1: code})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('a REM code line and a text line with the same number accepted')
+
     text = ('20 PAPER 7: INK 0: POKE 23607, 255: LET a = 0.5: PRINT 1E3; 100000; BIN 101; PI\n'
             '30 REM  say "PRINT" 1.5\n'
             '40 IF a<>b THEN GO TO 10\n'

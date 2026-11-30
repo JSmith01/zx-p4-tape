@@ -2,7 +2,8 @@ TOOLS_PATH := $(abspath ../zx3d/.tools)
 PYTHON ?= python3
 SJASMPLUS ?= $(TOOLS_PATH)/sjasmplus/sjasmplus
 ZESARUX ?= $(TOOLS_PATH)/zesarux/zesarux
-export SJASMPLUS
+ZX0 ?= $(TOOLS_PATH)/z88dk/bin/z88dk-zx0
+export SJASMPLUS ZX0
 
 # Default library build for programs that link binaries rather than INCLUDE
 # the source: see docs/integration.md for every option.
@@ -16,7 +17,7 @@ lib:
 	$(PYTHON) tools/p4build.py $(P4BUILD_ARGS) -o build/p4
 
 example:
-	$(PYTHON) example/make_example.py --sjasmplus "$(SJASMPLUS)"
+	$(PYTHON) example/make_example.py --sjasmplus "$(SJASMPLUS)" --zx0 "$(ZX0)"
 
 # Only after changing src/p4fast.asm's timing paths: see tools/gen_timing.py.
 timing:

@@ -219,6 +219,8 @@ tape.write_wav('build/game.wav')
 
 The block ID, the group size and the profile written here must match what the program passes to `p4.load`.
 
+**Code in the BASIC loader.** A short program can skip its CODE header and block by riding in a REM line: `rem_code={1: code}` (on `rom_basic`, or `zxtap.basic_program`) makes line 1 a REM followed by those bytes. They start at PROG + 5, and PROG moves with Interface 1 and TR-DOS, so call them through it: `RANDOMIZE USR (PEEK VAL "23635"+VAL "256"*PEEK VAL "23636"+VAL "5")`. USR passes that address in BC. The P4 timing code still has to run from `$8000`–`$BFFF`, so the REM code must copy or unpack the program there. The demo does this. `example/remstub.asm` copies the ZX0 unpacker and the packed demo out of the REM line, unpacks the demo to `$8000` and jumps there. Its 1,576 bytes take 1,299 on tape, and the tape is about 10 s shorter than with a CODE block.
+
 **Which file for which player:**
 
 - **TZX or PZX** for emulators and tape-file players (TZXDuino and similar). Pick an emulator that plays the pulses at their exact lengths, as Fuse does. ZEsarUX's `--realtape` mode doesn't: it rounds every pulse to its audio sample rate, and only an untracked build loads, from PZX on a 48K (see format.md §5.7). Its standard tape mode doesn't run custom loaders at all.
@@ -268,7 +270,7 @@ From z88dk C, wrap the call in a small assembly routine that sets IX, DE, A and 
 - a tape-deck model;
 - `sim/harness.py`, which assembles a test program around the library and calls it.
 
-`tests/test_example.py` runs `example/` end to end. It boots the 48K ROM, runs the demo and plays it the P4 part of its tape, clean and through a worn deck. A copy of that test is the easiest way to check a program's own loading code before trying it on hardware.
+`tests/test_example.py` runs `example/` end to end. It boots the 48K ROM, types `LOAD ""` and plays it the whole demo tape, clean and through a worn deck, until BASIC reports 0 OK. After the ROM's own "R Tape loading error" it rewinds and types `LOAD ""` again, up to three times. A copy of that test is the easiest way to check a program's own loading code before trying it on hardware.
 
 `make test` runs everything, in about 15 minutes on a 10-core machine, most of it two 32 KB guided loads. `python3 sim/sweep.py` puts the loader and the ROM's LD-BYTES through the reference decks and fault points (about 2 minutes). It needs the 48K ROM image that ZEsarUX ships; set `ZX_ROM48` if it lives elsewhere.
 

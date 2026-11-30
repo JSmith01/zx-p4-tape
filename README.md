@@ -24,7 +24,7 @@ P4 loads about twice as fast as the ROM's SAVE format and, in simulation, at lea
 - **Resumable:** a failed pass can be resumed after a rewind, keeping everything already read.
 - **Guided rewinds (optional):** the loader tells the player when to rewind and how far.
 
-[docs/format.md](docs/format.md) has the format, the reasoning and the alternatives that were dropped. [docs/integration.md](docs/integration.md) explains how to use it in a program.
+[docs/format.md](docs/format.md) has the format, the reasoning and the alternatives that were dropped. [docs/integration.md](docs/integration.md) explains how to use it in a program. [docs/history.md](docs/history.md) compares P4 with the tape formats of the 8-bit era.
 
 ## Quick start
 
@@ -62,13 +62,13 @@ The default build is 1,138 bytes: 436 of them time the edges, and the rest can g
 | `tools/p4tape.py`, `tools/zxtap.py` | Tape writer (TZX, PZX, WAV), standard blocks and a BASIC tokenizer. |
 | `tools/p4build.py` | Configured binaries with `.inc`, `.h` and `.json` symbol files. |
 | `tools/gen_timing.py` | Derives `src/p4timing.inc` from the T-states of `p4fast.asm`. |
-| `example/` | The demo: a BASIC loader, then a screen and 16 KB in P4. |
+| `example/` | The demo: a BASIC loader with the demo code packed in a REM line, then a screen and 16 KB in P4. |
 | `sim/` | Z80 core with per-model contention, tape-deck model, test harness, `sweep.py` (fault sweep against the ROM). |
 | `tests/` | The test suite. |
 
 ## Building and testing
 
-You need python3 and sjasmplus. The Makefile takes sjasmplus and ZEsarUX (for the 48K ROM image) from `TOOLS_PATH`, which is `../zx3d/.tools` by default. Override `SJASMPLUS`, or `ZX_ROM48` for the ROM image, to use other installations.
+You need python3, sjasmplus and, for the demo, the ZX0 compressor (`z88dk-zx0` from z88dk, or Einar Saukas's `zx0`, v2 format). The Makefile takes them and ZEsarUX (for the 48K ROM image) from `TOOLS_PATH`, which is `../zx3d/.tools` by default. Override `SJASMPLUS`, `ZX0`, or `ZX_ROM48` for the ROM image, to use other installations.
 
 ```sh
 make            # build/p4.bin and friends, and the demo tape in build/example/
@@ -84,4 +84,4 @@ Everything here is tested only in simulation: a T-state-exact Z80 core with the 
 
 ## Licence
 
-MIT: see [LICENSE](LICENSE). The ROM image the tests load is not part of this repository.
+MIT: see [LICENSE](LICENSE). The demo's ZX0 unpacker, `example/zx0/dzx0_standard.asm`, is by Einar Saukas and Urusergi under the BSD 3-clause licence in [example/zx0/LICENSE](example/zx0/LICENSE). The ROM image the tests load is not part of this repository.

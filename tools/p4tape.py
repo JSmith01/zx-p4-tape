@@ -99,8 +99,8 @@ class Tape:
         for b in zxtap.code_blocks(name, start, data):
             self.rom(b, pause_ms)
 
-    def rom_basic(self, name, text, autostart=None, pause_ms=1000):
-        for b in zxtap.basic_blocks(name, text, autostart):
+    def rom_basic(self, name, text, autostart=None, pause_ms=1000, rem_code=None):
+        for b in zxtap.basic_blocks(name, text, autostart, rem_code):
             self.rom(b, pause_ms)
 
     def p4(self, data, block_id, group=0, profile='570', pause_ms=1000,

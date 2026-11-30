@@ -1,7 +1,6 @@
-; P4 demo: BASIC loads this with the ROM at 32768, then it loads a screen and
-; a 16 KB block in P4, with parity, a progress hook and rewind prompts.
-;
-;   10 CLEAR VAL "32767": LOAD "" CODE: RANDOMIZE USR VAL "32768"
+; P4 demo: it runs at 32768 and loads a screen and a 16 KB block in P4, with
+; parity, a progress hook and rewind prompts. It reaches the tape packed in
+; the BASIC loader's REM line, and remstub.asm unpacks it here.
 ;
 ; Memory: this code and the loader at $8000, parity buffers $A000-$AFFF,
 ; the loader's work area $B000-$B4FF, the 16 KB block at $C000.
