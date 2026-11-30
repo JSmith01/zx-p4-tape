@@ -713,12 +713,24 @@ up after 6 rewinds. 2 KB, P4 570, 16 trials per row:
 said so. With no damage on the bad deck it was said 2 times in 32, when noise took one chunk on three
 passes running: a wrapper should say "try again" there, not "your tape is broken".
 
-### 5.7 An emulator warning
+### 5.7 Emulators
 
-In ZEsarUX's real-tape mode P4 tapes lose chunks. That mode rounds each pulse to its audio sample rate
-(about 15.6 kHz, 224 T). A simulation of that rounding reproduces the failure, while pure 224 T of edge
-jitter does not. So it is an emulator artefact, not a flaw of the format. Emulators should play TZX and
-PZX pulses exactly (the author's observation).
+**ZEsarUX's real-tape mode** turns a TZX or PZX into audio at about 15.6 kHz (224 T a sample) before
+playing it. The TZX converter rounds each pulse to the nearest sample and has no ID $19; the PZX
+converter rounds each pulse up. Of the demo's builds, only the one without wow tracking loaded, and only
+from PZX on a 48K: tracking takes the fixed rounding of each symbol for a speed change. A simulation of
+that rounding reproduces the failures, while pure 224 T of edge jitter does not. So it is an emulator
+artefact, not a flaw of the format, and that mode can't be used to judge P4.
+
+**Fuse** (from the Fuse and libspectrum sources; the app itself has not been run) plays every pulse at
+its exact length, scaled to each machine's CPU clock. The demo's edges as libspectrum produces them,
+from TZX and from PZX, load in the simulator on a 48K and a 128K. Fuse can't accelerate P4: its loader
+patterns don't match P4's loop, and its pulse blocks carry no bit-length marks. Nor does it recognise
+the loop to start the tape on its own. With tape traps on (the default) it loads standard (ID $10)
+blocks instantly and leaves the tape stopped, so a $10 block right before P4 would leave the loader
+waiting for Play. `p4tape.py` therefore writes that block as a turbo data block (ID $11) at ROM
+timings. It has the same edges, but Fuse plays it in real time and the tape runs on into P4. The PZX
+writer puts standard blocks in pulse blocks, which Fuse doesn't trap, with the same effect.
 
 ### 5.8 What the evidence does not cover
 

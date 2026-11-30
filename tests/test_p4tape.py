@@ -55,6 +55,17 @@ def read_tzx(path):
             assert not acc, 'standard block in the middle of pulses'
             events.append(['std', raw[i + 4:i + 4 + n], ms])
             i += 4 + n
+        elif bid == 0x11:
+            # Only a ROM block at ROM timings is expected here.
+            *timing, pilot, bits, ms = struct.unpack_from('<HHHHHHBH', raw, i)
+            n = int.from_bytes(raw[i + 15:i + 18], 'little')
+            data = raw[i + 18:i + 18 + n]
+            assert not acc, 'turbo block in the middle of pulses'
+            assert timing == [p4format.ROM_PILOT, p4format.ROM_SYNC1, p4format.ROM_SYNC2,
+                              p4format.ROM_ZERO, p4format.ROM_ONE], 'turbo block timings'
+            assert pilot == (8063 if data[0] < 0x80 else 3223) and bits == 8
+            events.append(['std', data, ms])
+            i += 18 + n
         elif bid == 0x12:
             length, count = struct.unpack_from('<HH', raw, i)
             acc += [length] * count
@@ -132,12 +143,17 @@ def read_pzx(path):
         if i == 0:
             assert tag == b'PZXT' and body[:2] == bytes([1, 0]), 'PZXT header'
         elif tag == b'PULS':
-            acc += pzx_decode_pulses(body)
+            block = pzx_decode_pulses(body)
+            acc += block
+            last_low = len(block) % 2 == 1      # each PULS starts low
         elif tag == b'PAUS':
             (v,) = struct.unpack('<I', body)
             t = v & 0x7fffffff
             assert t % 3500 == 0
             if acc:
+                # The pause level must differ from the last pulse's, or
+                # nothing ends that pulse.
+                assert bool(v >> 31) == last_low, 'PAUS level leaves the last pulse open'
                 events.append(['pulses', acc, t // 3500])
                 acc = []
             else:
@@ -321,6 +337,10 @@ def test_tzx(tmp):
             events, kinds = read_tzx(path)
             check_events(events, expected, f'TZX {mode}')
             assert (0x19 in kinds) == (mode == 'generalized')
+            # the ROM block leading into P4 is the only turbo block
+            data_kinds = [k for k in kinds if k != 0x20]
+            turbo = [j for j, k in enumerate(data_kinds) if k == 0x11]
+            assert len(turbo) == 1 and data_kinds[turbo[0] + 1] in (0x12, 0x19), 'turbo block placement'
             if mode == 'pulses':
                 assert 0x12 in kinds and 0x13 in kinds
     # a lead pilot over 65535 splits into several pure tones

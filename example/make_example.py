@@ -51,6 +51,7 @@ def main():
         'SJASMPLUS', str(ROOT.parent / 'zx3d' / '.tools' / 'sjasmplus' / 'sjasmplus')))
     p.add_argument('--out', default=str(ROOT / 'build' / 'example'))
     p.add_argument('--profile', default='570', choices=('570', '855', '427'))
+    p.add_argument('--no-track', action='store_true', help='build the loader without wow tracking')
     a = p.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -59,7 +60,8 @@ def main():
     (out / 'screen.scr').write_bytes(scr)
     (out / 'data.bin').write_bytes(data)
     (out / 'demo-data.inc').write_text(f'EXPECTED_SUM equ {sum(data) & 0xffff}\n'
-                                       f'P4_PROFILE equ {a.profile}\n')
+                                       f'P4_PROFILE equ {a.profile}\n'
+                                       f'P4_TRACK equ {0 if a.no_track else 1}\n')
     subprocess.run([a.sjasmplus, '--nologo', '--msg=war', f'-I{out}', f'--raw={out / "demo.bin"}',
                     f'--sym={out / "demo.sym"}', str(ROOT / 'example' / 'demo.asm')], check=True)
     code = (out / 'demo.bin').read_bytes()

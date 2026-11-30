@@ -221,7 +221,8 @@ The block ID, the group size and the profile written here must match what the pr
 
 **Which file for which player:**
 
-- **TZX or PZX** for emulators and tape-file players (TZXDuino and similar). Pick an emulator that plays the pulses at their exact lengths. ZEsarUX's `--realtape` mode is not one: it rounds every pulse to its audio sample rate and loses chunks of a P4 tape (see format.md). Its standard tape mode doesn't run custom loaders at all.
+- **TZX or PZX** for emulators and tape-file players (TZXDuino and similar). Pick an emulator that plays the pulses at their exact lengths, as Fuse does. ZEsarUX's `--realtape` mode doesn't: it rounds every pulse to its audio sample rate, and only an untracked build loads, from PZX on a 48K (see format.md §5.7). Its standard tape mode doesn't run custom loaders at all.
+- **In a TZX** the standard block just before a P4 block is written as a turbo data block (ID $11) at ROM timings. Emulators that load standard blocks instantly, like Fuse with tape traps on, stop the tape after them, and nothing would start it again for P4. A $11 block plays in real time, so the tape runs on into P4. The ROM loads it as usual.
 - **WAV** for playing from a computer or phone, or for recording onto a cassette. Record at normal level with noise reduction (Dolby) off, on a deck whose heads are clean and aligned. The default 44.1 kHz, 8-bit file is enough: edges stay within a tenth of a sample.
 
 ## Saving from the Spectrum

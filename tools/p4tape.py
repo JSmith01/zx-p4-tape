@@ -175,13 +175,30 @@ class Tape:
         if data_mode not in ('pulses', 'generalized'):
             raise ValueError("data_mode is 'pulses' or 'generalized'")
         out = bytearray(b'ZXTape!\x1a\x01\x14')
-        for it in self.items:
+        # The ROM block that leads into a P4 block is written as a turbo data
+        # block (0x11) with the ROM's own timings. It sounds the same, but
+        # emulators that load 0x10 blocks instantly (Fuse's tape traps) stop
+        # the tape after them, and nothing would start it again for P4; a
+        # 0x11 block is played in real time, so the tape runs on into P4.
+        next_kind, following = [None] * len(self.items), None
+        for i in range(len(self.items) - 1, -1, -1):
+            next_kind[i] = following
+            if self.items[i].kind != 'pause':
+                following = self.items[i].kind
+        for it, nxt in zip(self.items, next_kind):
             pause = it.pause_ms
             if it.kind == 'rom':
                 if len(it.payload) > 0xffff:
                     raise ValueError('a standard speed block is at most 65535 bytes')
                 first = min(pause, 0xffff)
-                out += b'\x10' + struct.pack('<HH', first, len(it.payload)) + it.payload
+                if nxt == 'p4':
+                    pilot = 8063 if it.payload[0] < 0x80 else 3223
+                    out += b'\x11' + struct.pack(
+                        '<HHHHHHBH', p4format.ROM_PILOT, p4format.ROM_SYNC1, p4format.ROM_SYNC2,
+                        p4format.ROM_ZERO, p4format.ROM_ONE, pilot, 8, first)
+                    out += struct.pack('<I', len(it.payload))[:3] + it.payload
+                else:
+                    out += b'\x10' + struct.pack('<HH', first, len(it.payload)) + it.payload
                 pause -= first
             elif it.kind == 'p4':
                 blk = it.payload
@@ -202,15 +219,29 @@ class Tape:
 
     # ---- PZX 1.0
     def write_pzx(self, path):
+        # A PULS block starts low and each pulse toggles the level; a PAUS
+        # block states its own level. Every pulse must end in an edge: a pause
+        # takes the level opposite to the last pulse (a ROM block's last pulse
+        # is low, and without the edge the ROM loses the block's last bit), and
+        # a block that follows a low pulse directly starts with a zero-length
+        # pulse, which makes its first real pulse high.
         out = bytearray(_pzx_block(b'PZXT', bytes([1, 0])))
+        level, in_pause = None, False   # level of what was written last
         for it in self.items:
             pulses = it.pulses()
             if pulses:
+                if level == 0 and not in_pause:
+                    pulses = [0] + pulses
                 out += _pzx_block(b'PULS', _pzx_pulses(pulses))
+                level, in_pause = (len(pulses) - 1) % 2, False
             t = it.pause_ms * TSTATES_PER_MS
+            if t > 0:
+                if not in_pause:
+                    level = 1 - level if level is not None else 0
+                in_pause = True
             while t > 0:
                 n = min(t, 0x7fffffff)
-                out += _pzx_block(b'PAUS', struct.pack('<I', n))    # level low
+                out += _pzx_block(b'PAUS', struct.pack('<I', n | level << 31))
                 t -= n
         with open(path, 'wb') as f:
             f.write(out)
