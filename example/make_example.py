@@ -1,6 +1,7 @@
 """Build the demo tape: a BASIC loader in the ROM format with the demo code
-packed in its REM line, then a screen and a 16 KB block in P4 (profile 570
-unless --profile says otherwise, parity after every 8).
+packed in its REM line, then a screen and a 14 KB block in P4 (profile 570
+unless --profile says otherwise, parity after every 8). The screen and the
+block come from w87/figure.py and w87/notes.py.
 
     python3 example/make_example.py [--sjasmplus PATH] [--zx0 PATH] [--out build/example]
 
@@ -13,12 +14,13 @@ import argparse
 import json
 import os
 from pathlib import Path
-import random
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
+sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'example' / 'w87')]
+import figure                                           # noqa: E402
+import notes                                            # noqa: E402
 import p4tape                                           # noqa: E402
 import zxtap                                            # noqa: E402
 
@@ -26,26 +28,25 @@ import zxtap                                            # noqa: E402
 BASIC = '2 CLEAR VAL "32767": RANDOMIZE USR (PEEK VAL "23635"+VAL "256"*PEEK VAL "23636"+VAL "5")'
 
 
-def screen():
-    """A test card: colour bars, a stripe pattern and a solid P4 in blocks."""
-    bitmap = bytearray(6144)
-    for y in range(192):
-        for xb in range(32):
-            addr = ((y & 0xc0) << 5) | ((y & 7) << 8) | ((y & 0x38) << 2) | xb
-            bitmap[addr] = 0x55 if (y >> 1) & 1 else 0xaa
-    glyph = ['#### #  #', '#  # #  #', '#### ####', '#       #', '#       #']
-    attrs = bytearray(768)
-    for row in range(24):
-        for col in range(32):
-            ink = (col // 4) & 7
-            attrs[row * 32 + col] = 0x40 | (ink << 3) | (7 - ink)
-    for gy, line in enumerate(glyph):
-        for gx, c in enumerate(line):
-            if c == '#':
-                for dy in range(2):
-                    for dx in range(2):
-                        attrs[(8 + gy * 2 + dy) * 32 + 7 + gx * 2 + dx] = 0x7f & 0x38 | 0x40 | 0x00
-    return bytes(bitmap + attrs)
+DATA_AT = 0xc000
+
+
+def block():
+    """The P4 block: the figure's frames, each its cell rows of 8 bitmap
+    lines and then the attributes (the order play.asm copies them in), then
+    the tune's two voices. Returns (bytes, the voices' addresses)."""
+    data = bytearray()
+    for bitmap, attrs in figure.frames(16):
+        for r in range(figure.FIG_H):
+            for y in range(8):
+                data += bitmap[r * 8 + y]
+            data += attrs[r * figure.FIG_W:(r + 1) * figure.FIG_W]
+    lower, upper = notes.streams()
+    at_lower = DATA_AT + len(data)
+    data += lower
+    at_upper = DATA_AT + len(data)
+    data += upper
+    return bytes(data), at_lower, at_upper
 
 
 def main():
@@ -57,17 +58,23 @@ def main():
     p.add_argument('--out', default=str(ROOT / 'build' / 'example'))
     p.add_argument('--profile', default='570', choices=('570', '855', '427'))
     p.add_argument('--no-track', action='store_true', help='build the loader without wow tracking')
+    p.add_argument('-D', dest='define', action='append', default=[], type=lambda d: '-D' + d,
+                   help='a define for demo.asm, as NAME=VALUE')
     a = p.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    scr = screen()
-    data = random.Random(4).randbytes(16384)
+    scr = figure.backdrop()
+    data, at_lower, at_upper = block()
     (out / 'screen.scr').write_bytes(scr)
     (out / 'data.bin').write_bytes(data)
     (out / 'demo-data.inc').write_text(f'EXPECTED_SUM equ {sum(data) & 0xffff}\n'
+                                       f'DATA_LEN equ {len(data)}\n'
+                                       f'W87_FRAMES equ ${DATA_AT:04x}\n'
+                                       f'W87_LOWER equ ${at_lower:04x}\n'
+                                       f'W87_UPPER equ ${at_upper:04x}\n'
                                        f'P4_PROFILE equ {a.profile}\n'
                                        f'P4_TRACK equ {0 if a.no_track else 1}\n')
-    subprocess.run([a.sjasmplus, '--nologo', '--msg=war', f'-I{out}', f'--raw={out / "demo.bin"}',
+    subprocess.run([a.sjasmplus, '--nologo', '--msg=war', f'-I{out}', *a.define, f'--raw={out / "demo.bin"}',
                     f'--sym={out / "demo.sym"}', str(ROOT / 'example' / 'demo.asm')], check=True)
     code = (out / 'demo.bin').read_bytes()
     subprocess.run([a.zx0, '-f', str(out / 'demo.bin'), str(out / 'demo.zx0')], check=True,

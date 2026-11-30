@@ -1,7 +1,8 @@
 """The demo end to end on the Z80 core: boot the 48K ROM, type LOAD "", and
 play the whole demo tape to it (clean, then through the worn deck, on a 48K
 and a 128K). The ROM loads the BASIC loader, which runs the REM line's code;
-that unpacks the demo, which loads the P4 blocks and returns to BASIC.
+that unpacks the demo, which loads the P4 blocks, plays the show until a
+key is pressed (here after SHOW_FRAMES frames) and returns to BASIC.
 The REM line's code is also run on its own from another address, as it
 would be with Interface 1 or TR-DOS moving the program.
 
@@ -17,9 +18,10 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'sim'), str(ROOT / 'tools')]
+sys.path[:0] = [str(ROOT / 'sim'), str(ROOT / 'tools'), str(ROOT / 'example' / 'w87')]
 
 import channel                                          # noqa: E402
+import figure                                           # noqa: E402
 import harness                                          # noqa: E402
 import p4format                                         # noqa: E402
 import zxtap                                            # noqa: E402
@@ -33,6 +35,7 @@ LAST_K, FLAGS, ERR_NR = 23560, 23611, 23610
 TAPE_ERROR = 26                                         # report R
 KEYS = [0xef, 0x22, 0x22, 0x0d]                         # LOAD "" ENTER
 SECOND = int(p4format.CLOCK)
+SHOW_FRAMES = 50
 
 
 def load_info():
@@ -61,6 +64,23 @@ def booted(machine):
     return cpu if cpu.run(frozenset({WAIT_KEY}), 80_000_000) else None
 
 
+def show(cpu, sym, shown, limit):
+    """Run to MAIN_4 or WAIT_KEY, taking the frame interrupts the show waits
+    for at its HALTs and between instructions while they are on; shown[0]
+    counts the show's frames."""
+    halts = {sym['w87.vsync'], sym['w87.detect.sync']}
+    while True:
+        next_int = cpu.t - (cpu.t + cpu.frame_offset) % cpu.frame + cpu.frame
+        stop = cpu.run(frozenset(halts | {MAIN_4, WAIT_KEY}), min(limit, next_int))
+        if stop in halts:
+            shown[0] += stop == sym['w87.vsync']
+            harness.interrupt(cpu)
+        elif stop is not None or cpu.t >= limit:
+            return stop
+        elif cpu.iff1 and cpu.pc in range(sym['w87.play'], sym['w87.tables']):
+            harness.interrupt(cpu)
+
+
 def run(job):
     deck_name, machine, seed = job
     info, sym = load_info()
@@ -86,8 +106,10 @@ def run(job):
             edges, first, end = channel.ideal(pulses, clock=channel.CLOCK_48)
         else:
             edges, first, end = channel.play(pulses, deck, seed=seed + 1000 * retries)
-        cpu.port_in = harness.Ear([e + cpu.t for e in edges], first)
-        stop = cpu.run(frozenset({MAIN_4, WAIT_KEY}), cpu.t + int(end) + 10 * 3_546_900)
+        ear = harness.Ear([e + cpu.t for e in edges], first)
+        shown = [0]                                     # frames of the show so far
+        cpu.port_in = harness.Space(ear, lambda: shown[0] >= SHOW_FRAMES, cpu.frame)
+        stop = show(cpu, sym, shown, cpu.t + int(end) + 10 * 3_546_900)
         # "R Tape loading error" comes from the ROM's own loader: rewind and
         # type LOAD "" again, as a user would
         if stop != MAIN_4 or cpu.mem[ERR_NR] != TAPE_ERROR or retries == 3:
@@ -97,16 +119,20 @@ def run(job):
         if cpu.run(frozenset({WAIT_KEY}), cpu.t + 10_000_000) is None:
             return name, False, 'no editor after the tape loading error'
     result = cpu.mem[sym['result']]
-    # the demo prints on rows 0-1 and 21: compare the bitmap's middle third
-    # and the attributes of rows 2-15
-    screen_ok = (bytes(cpu.mem[0x4800:0x5000]) == scr[0x0800:0x1000]
-                 and bytes(cpu.mem[0x5840:0x5a00]) == scr[0x1840:0x1a00])
-    data_ok = bytes(cpu.mem[0xc000:0x10000]) == data
+    # the demo prints on rows 0-1 and 21 and the show draws in its box:
+    # compare rows 2-20 around the box, bitmap and attributes
+    screen_ok = all(cpu.mem[0x4000 + figure.screen_addr(r, y, c)] == scr[figure.screen_addr(r, y, c)]
+                    and cpu.mem[0x5800 + r * 32 + c] == scr[6144 + r * 32 + c]
+                    for r in range(2, 21) for y in range(8) for c in range(32)
+                    if not (figure.FIG_ROW <= r < figure.FIG_ROW + figure.FIG_H
+                            and figure.FIG_COL <= c < figure.FIG_COL + figure.FIG_W))
+    data_ok = bytes(cpu.mem[0xc000:0xc000 + len(data)]) == data
     report = cpu.mem[ERR_NR]
-    ok = stop == MAIN_4 and report == 0xff and result == 0 and screen_ok and data_ok
+    ok = (stop == MAIN_4 and report == 0xff and result == 0 and screen_ok and data_ok
+          and shown[0] >= SHOW_FRAMES)
     return (name, ok,
             f'reported {"0 OK" if stop == MAIN_4 and report == 0xff else (stop, report)} '
-            f'result {result} screen {screen_ok} data {data_ok} '
+            f'result {result} screen {screen_ok} data {data_ok} show {shown[0]} frames '
             f'fixed {cpu.mem[sym["p4.fixed"]]} ROM retries {retries} in {cpu.t / 3_546_900:.0f} s')
 
 

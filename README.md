@@ -62,7 +62,7 @@ The default build is 1,138 bytes: 436 of them time the edges, and the rest can g
 | `tools/p4tape.py`, `tools/zxtap.py` | Tape writer (TZX, PZX, WAV), standard blocks and a BASIC tokenizer. |
 | `tools/p4build.py` | Configured binaries with `.inc`, `.h` and `.json` symbol files. |
 | `tools/gen_timing.py` | Derives `src/p4timing.inc` from the T-states of `p4fast.asm`. |
-| `example/` | The demo: a BASIC loader with the demo code packed in a REM line, then a screen and 16 KB in P4. |
+| `example/` | The demo: a BASIC loader with the demo code packed in a REM line, then a screen and 14 KB in P4. The block holds a short show for the 48K and later: a dancing figure in colour and a two-voice beeper tune (`example/w87/`). |
 | `sim/` | Z80 core with per-model contention, tape-deck model, test harness, `sweep.py` (fault sweep against the ROM). |
 | `tests/` | The test suite. |
 

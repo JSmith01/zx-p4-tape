@@ -31,6 +31,7 @@ test:
 	$(PYTHON) tests/test_roundtrip.py
 	$(PYTHON) tests/test_build.py
 	$(PYTHON) tests/test_example.py
+	$(PYTHON) tests/test_show.py --no-build
 
 test-quick:
 	$(PYTHON) tests/test_p4tape.py

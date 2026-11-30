@@ -150,6 +150,53 @@ class Ear:
         return 0xbf | ((self.first ^ (i & 1)) << 6)
 
 
+class Space:
+    """Wrap a port_in: SPACE goes down once `ready()` turns true and comes up
+    two frames later."""
+
+    def __init__(self, port_in, ready, frame):
+        self.port_in, self.ready, self.frame, self.down = port_in, ready, frame, None
+
+    def __call__(self, port, t):
+        v = self.port_in(port, t) if self.port_in else 0xff
+        if port & 1 or not self.ready():
+            return v
+        if self.down is None:
+            self.down = t
+        if t < self.down + 2 * self.frame and not port & 0x8000:
+            v &= 0xfe
+        return v
+
+
+def interrupt(cpu):
+    """Take the frame interrupt, either at a HALT (cpu.pc on it), which runs
+    4-T cycles until the frame starts (or once while the interrupt is still
+    held, its first 32 T), or at once between two instructions. IM 1 or
+    IM 2; the vector read finds $FF on the bus. Returns the T-states spent
+    waiting. The pushes are not contended: the frame starts in the border."""
+    if not cpu.iff1:
+        raise RuntimeError(f'interrupt at {cpu.pc:04x} with interrupts off')
+    frame, off = cpu.frame, cpu.frame_offset
+    phase = (cpu.t + off) % frame
+    if cpu.mem[cpu.pc] == 0x76:
+        wait = 4 if phase < 32 else 4 * -(-(frame - phase) // 4)
+        ret = (cpu.pc + 1) & 0xffff
+    else:
+        wait, ret = 0, cpu.pc
+    cpu.t += wait
+    cpu.sp = (cpu.sp - 2) & 0xffff
+    cpu.mem[cpu.sp], cpu.mem[(cpu.sp + 1) & 0xffff] = ret & 255, ret >> 8
+    cpu.iff1 = cpu.iff2 = cpu.halted = False
+    if cpu.im == 2:
+        v = cpu.i << 8 | 0xff
+        cpu.pc = cpu.mem[v] | cpu.mem[(v + 1) & 0xffff] << 8
+        cpu.t += 19
+    else:
+        cpu.pc = 0x38
+        cpu.t += 13
+    return wait
+
+
 @dataclass
 class Run:
     status: int             # A on return, or None if it never returned
