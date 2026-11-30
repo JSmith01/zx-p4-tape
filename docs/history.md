@@ -61,6 +61,17 @@ The ROM format and the well-known turbo loaders (Speedlock, Alkatraz and others)
 
 Sources: [TZX 1.20 specification](https://worldofspectrum.net/features/TZXformat.html), [Hugi: how tape loaders work](https://hugi.scene.org/online/coding/hugi%2020%20-%20tadtape.htm).
 
+## Japanese machines
+
+- **Sharp MZ (MZ-80K, MZ-700):** the header and the file are each recorded twice, and each copy carries a 2-byte checksum. A long pulse comes before every byte. The leader is long, about 9.6 s on the MZ-700. This is the same kind of redundancy as the C64's double recording, not parity.
+- **NEC PC-8001 and PC-8801:** 600 or 1200 baud. A modern decoder detects which one automatically.
+- **Sharp X1:** it has no BASIC in ROM and loads Hu-BASIC from tape. The cassette deck is part of the machine and under its control, handled by an 80C49 microcontroller.
+- **Fujitsu FM-7:** the search found nothing on its tape encoding.
+
+Nothing found suggests these machines used several bits per pulse or parity recovery.
+
+Sources: [Sharp MZ tape processing](https://sharpmz-org.pages.dev/mz-700/tapeproc.htm), [MAME `mz_cas.cpp`](https://git.redump.net/mame/tree/src/lib/formats/mz_cas.cpp?h=mame0226), [pc88_tape_tools](https://github.com/f-fix/pc88_tape_tools), [Sharp X1 specifications](https://eaw.app/sharpx1-specifications), [Wikipedia: Sharp X1](https://en.wikipedia.org/wiki/Sharp_X1).
+
 ## Error correction on cassettes
 
 The search found no home computer cassette format with parity across blocks or Reed-Solomon codes. Formats had parity on each byte at most. Reed-Solomon appears only on later digital media such as DAT.
@@ -70,4 +81,4 @@ Sources: [Wikipedia: Compact Cassette data formats](https://en.wikipedia.org/wik
 ## Open questions
 
 - Whether the Atari 8-bit measured the tape speed from the sync bytes of every record. The search found nothing either way.
-- Turbo loaders from Eastern Europe and Japan, and loaders for the BK-0011 beyond the ROM's: the most likely place to find several bits per pulse or block recovery from the period.
+- The FM-7's tape encoding. Turbo loaders from Eastern Europe and Japan, and loaders for the BK-0011 beyond the ROM's: the most likely place to find several bits per pulse or block recovery from the period.
