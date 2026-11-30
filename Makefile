@@ -9,7 +9,7 @@ export SJASMPLUS ZX0
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example timing test test-quick clean
+.PHONY: all lib example tapes timing test test-quick clean
 
 all: lib example
 
@@ -18,6 +18,11 @@ lib:
 
 example:
 	$(PYTHON) example/make_example.py --sjasmplus "$(SJASMPLUS)" --zx0 "$(ZX0)"
+
+# The demo tape kept at the top of the repository: rebuild and copy it after
+# changing the demo or the loader.
+tapes: example
+	cp build/example/p4demo.tzx build/example/p4demo.pzx .
 
 # Only after changing src/p4fast.asm's timing paths: see tools/gen_timing.py.
 timing:

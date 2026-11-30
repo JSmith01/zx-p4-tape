@@ -76,7 +76,7 @@ make test       # everything, about 15 minutes on 10 cores
 make test-quick # tape writer, saver, round trips, builder: about 2 minutes
 ```
 
-The demo tape is `build/example/p4demo.tzx`, also written as `.pzx` and `.wav`.
+The demo tape is `build/example/p4demo.tzx`, also written as `.pzx` and `.wav`. Built copies are kept at the top of the repository, [p4demo.tzx](p4demo.tzx) and [p4demo.pzx](p4demo.pzx), to load in an emulator without building anything; `make tapes` rebuilds and refreshes them.
 
 ## Status
 
