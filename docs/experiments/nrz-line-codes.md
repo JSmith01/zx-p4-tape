@@ -1,6 +1,6 @@
 # Experiment: NRZ line codes (4B5B, 8b/10b) against P4
 
-Status: model only, 1 December 2026; markers and the length check added the same day. Branch `experiment/nrz-4b5b`. Script: `sim/linecode.py`.
+Status: model only, 1 December 2026; markers, the length check, markers placed by time and a repair search added the same day. Branch `experiment/nrz-4b5b`. Script: `sim/linecode.py`.
 
 ## The question
 
@@ -183,18 +183,20 @@ for the clock and the length check.
 ### Results
 
 The best reader for each format, 2 KB blocks with 8+1 parity, `(n)` after a second pass, and the share
-of chunks lost on the first pass on the bad deck:
+of chunks lost on the first pass on the bad deck. The numbers come from the reader as it stands after
+follow-up 2, which passes gaps it read ahead (looking for a marker) on to the next group. A first
+version dropped them, which made groups look as if an edge had been lost; that is fixed.
 
 | fault | P4 570 | 4B5B, no markers | 5-cell marker /4 B | J K /4 B | J K /8 B | J K /8 B + erasure code (oracle) |
 |---|---|---|---|---|---|---|
 | tape for 2 KB, s | 6.91 | 5.39 | 5.96 | 6.34 | 5.86 | about 6.0 |
 | raw T a bit | 988 | 713 | 819 | 890 | 800 | about 825 |
 | worn deck | 24/24 | 23/24 (24) | 23/24 (24) | 24/24 | 24/24 | 24/24 |
-| **bad deck** | **21/24 (24)** | **3/24 (16)** | **0/24** | **1/24 (7)** | **1/24 (11)** | **9/24 (22)** |
-| chunks lost, bad deck | 8% | 33% | 96% | 46% | 41% | 17% |
+| **bad deck** | **21/24 (24)** | **3/24 (16)** | **0/24** | **3/24 (11)** | **1/24 (11)** | **13/24 (24)** |
+| chunks lost, bad deck | 8% | 33% | 96% | 41% | 38% | 14% |
 | treble cut 1.5 kHz | 6/6 | 0/6 | 0/6 | 6/6 | 4/6 (5) | 6/6 |
-| jitter 15 us rms | 1/6 (6) | 0/6 (3) | 6/6 | 3/6 (6) | 6/6 | 6/6 |
-| jitter 20 us rms | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
+| jitter 15 us rms | 1/6 (6) | 0/6 (3) | 6/6 | 5/6 (6) | 6/6 | 6/6 |
+| jitter 20 us rms | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 (2) |
 | dropouts 10/s | 5/6 (6) | 4/6 (6) | 1/6 (5) | 4/6 (6) | 3/6 (6) | 5/6 (6) |
 | AC coupling at 800 Hz | 6/6 | 6/6 | 0/6 | 6/6 | 6/6 | 6/6 |
 | azimuth 250 us | 6/6 | 6/6 | 4/6 (5) | 6/6 | 6/6 | 6/6 |
@@ -209,8 +211,8 @@ What becomes of each group on the bad deck, judged against what is on the tape
 | format | groups | clean | one cell off | of them mended | 2+ cells off | lost or extra edge | wrong but adds up | lost to a missed marker | lost with the signal |
 |---|---|---|---|---|---|---|---|---|---|
 | 4B5B, 5-cell marker /4 bytes, c570 | 3498 | 3198 (91.4%) | 114 (3.3%) | 69 (2.0%) | 5 (0.1%) | 72 (2.1%) | 66 (1.9%) | 43 (1.2%) | 0 (0.0%) |
-| 4B5B, J K marker /4 bytes, c570 | 3564 | 3481 (97.7%) | 7 (0.2%) | 6 (0.2%) | 0 (0.0%) | 30 (0.8%) | 4 (0.1%) | 42 (1.2%) | 0 (0.0%) |
-| 4B5B, J K marker /8 bytes, c570 | 1782 | 1734 (97.3%) | 13 (0.7%) | 10 (0.6%) | 0 (0.0%) | 21 (1.2%) | 2 (0.1%) | 12 (0.7%) | 0 (0.0%) |
+| 4B5B, J K marker /4 bytes, c570 | 3564 | 3501 (98.2%) | 6 (0.2%) | 5 (0.1%) | 0 (0.0%) | 11 (0.3%) | 4 (0.1%) | 42 (1.2%) | 0 (0.0%) |
+| 4B5B, J K marker /8 bytes, c570 | 1782 | 1754 (98.4%) | 13 (0.7%) | 10 (0.6%) | 0 (0.0%) | 3 (0.2%) | 2 (0.1%) | 10 (0.6%) | 0 (0.0%) |
 
 The fixed timing error with markers on the tape (no noise, as in the residue table above):
 
@@ -233,13 +235,13 @@ The fixed timing error with markers on the tape (no noise, as in the residue tab
    of 13 with J K markers every 8 bytes). Wherever errors are single misread gaps it lifts NRZ a long
    way. At 15 us of jitter, J K every 8 bytes loads 6/6, against 0/6 for 4B5B without markers and 1/6 for
    P4. At a 1.5 kHz treble cut it loads 4/6 to 6/6, against 0/6.
-2. **On the bad deck the errors are mostly of a kind it cannot mend.** There, with hiss and dropouts,
-   most damaged groups have an edge lost or added (a dropout, or a glitch from hiss) or lost their
-   marker. Merging or splitting gaps leaves the total length unchanged or off by more than one, and a
-   missed marker costs two groups. Even so, 97% of groups come through. But a chunk has 33 groups of 8
-   bytes, and one bad group fails it.
+2. **On the bad deck its biggest loss is the marker itself.** Hiss does most of the damage there:
+   with hiss off 99.7% of groups are clean, and with dropouts off nothing changes. The commonest loss
+   is a missed marker, a 4-cell marker gap shortened by sag and hiss, and it costs two groups.
+   One-cell misreads come next, and the check mends most of them. Even so, 98% of groups come through.
+   But a chunk has 33 groups of 8 bytes, and one bad group fails it.
 3. **Markers cost more than they return on their own.** They add 9% to the tape at 8 bytes and 18% at 4,
-   and every extra 4-cell gap is one more place to go wrong. The bad deck loses 41% of chunks with J K
+   and every extra 4-cell gap is one more place to go wrong. The bad deck loses 38% of chunks with J K
    every 8 bytes against 33% without markers.
 4. **The marker must not be a long gap.** A 5-cell gap sags more than anything in the data. It raises
    the fixed error on the bad deck from 65 to 89 T rms, with the worst case past the margin. It loses
@@ -248,20 +250,99 @@ The fixed timing error with markers on the tape (no noise, as in the residue tab
 5. **Markers make error correction inside a chunk possible, and that is where they pay.** Section 4.8
    ruled Reed-Solomon out because a slip shifts the rest of the chunk. With markers, damage stays in its
    group and the reader knows which group. If a code could refill two flagged groups, J K every 8 bytes
-   would lose 17% of chunks on the bad deck instead of 41%, and load 9/24 (22 after a second pass).
-   That is the best NRZ result in this experiment, at about 825 T a bit against P4's 988. It is still
-   behind P4 (8%, 21/24, 24), and P4 could use the same code too. Decoding Reed-Solomon on a Z80 within
-   a chunk's pilot is its own open question.
+   would lose 14% of chunks on the bad deck instead of 38%, and load 13/24 (24 after a second pass),
+   at about 825 T a bit against P4's 988. It is still behind P4 (8%, 21/24, 24), and P4 could use the
+   same code too. Reed-Solomon on a Z80 was judged not feasible, so follow-up 2 tries cheaper repairs.
 
-So the markers do what was hoped for single misreads, but on the worst deck the damage comes mostly
-from lost and extra edges. The conclusions above stand: on a cassette, single-interval timing loses to
-P4's full periods once treble loss, AC coupling and offset are bad. The one place NRZ keeps winning is
-random jitter, where the length check makes it clearly better than P4.
+So the markers do what was hoped for single misreads, but on their own they lose more to missed
+markers than the length check wins back. The one place NRZ keeps winning is random jitter, where the
+length check makes it clearly better than P4.
+
+## Follow-up 2: markers placed by time, and a repair search
+
+Reed-Solomon on a Z80 was judged not feasible, so this follow-up tries two cheaper ways to win back
+what follow-up 1 lost. Both are in `read_nrzm` and `repair`.
+
+- **Markers placed by time** (`+ markers by time`). The reader knows when a marker is due. If none has
+  turned up 2 cells after the group and its marker should have ended, it places the marker by time.
+  The group ends at the edge nearest its length and the marker at the edge nearest its own end. The
+  gaps after that go to the next group, and the group becomes a suspect. A missed marker no longer
+  costs the next group.
+- **A repair search** (`+ repair search`). A suspect is a group the reader knows is doubtful: its
+  cells did not add up, a gap was over 4 cells, a code word was invalid, the length fix moved a gap, or
+  its marker was placed by time. When the chunk's CRC fails, the loader tries likely readings of each
+  suspect:
+  - as read;
+  - one gap rounded the other way, the one nearest the boundary first;
+  - three gaps merged around one under 0.8 cell (an extra edge pair, hiss across a sagging run);
+  - one gap split into three (a short pulse that never crossed the threshold);
+  - two of these, when one is not enough.
+
+  It keeps only readings that make a whole group of valid 4B5B code words, at most 8 a group. It tries
+  the combinations likeliest first, at most 64 CRC checks a chunk, and keeps the first frame whose CRC
+  passes. The sweep checks every repaired frame against the tape and counts a wrong one as lost.
+
+### Results
+
+2 KB blocks with 8+1 parity, `(n)` after a second pass:
+
+| fault | P4 570 | 4B5B, no markers | J K /4 B, by time | J K /4 B, + repair | J K /8 B, by time | J K /8 B, + repair |
+|---|---|---|---|---|---|---|
+| tape for 2 KB, s | 6.91 | 5.39 | 6.34 | 6.34 | 5.86 | 5.86 |
+| raw T a bit | 988 | 713 | 890 | 890 | 800 | 800 |
+| worn deck | 24/24 | 23/24 (24) | 24/24 | 24/24 | 24/24 | 24/24 |
+| **bad deck** | **21/24 (24)** | **3/24 (16)** | **9/24 (22)** | **16/24 (23)** | **6/24 (17)** | **14/24 (23)** |
+| chunks lost, bad deck | 8% | 33% | 20% | 12% | 23% | 17% |
+| treble cut 1.5 kHz | 6/6 | 0/6 | 6/6 | 6/6 | 4/6 (5) | 6/6 |
+| jitter 15 us rms | 1/6 (6) | 0/6 (3) | 5/6 (6) | 6/6 | 6/6 | 6/6 |
+| jitter 20 us rms | 0/6 | 0/6 | 0/6 | 1/6 (3) | 0/6 | 0/6 (4) |
+| dropouts 10/s | 5/6 (6) | 4/6 (6) | 4/6 (6) | 4/6 (6) | 3/6 (6) | 5/6 (6) |
+| comparator offset 0.9 | 6/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |
+
+All of these load every block at the remaining fault points (speed ±30%, wow 8%, jitter 10 us, a 2 kHz
+treble cut, azimuth 250 us, offset 0.5, hum 0.3, AC coupling at 300 and 800 Hz, hiss 14 dB) and on the
+good deck.
+
+The repair search fixed 74 chunks with J K every 4 bytes and 99 every 8 bytes, over all the sweep's
+tapes, and let no wrong frame through. With the 5-cell marker it fixed 158 and let one wrong frame
+through. A search spends up to 64 checks against a 16-bit CRC, so a wrong pass is about 1 in 1,000 per
+failed search: rare, but real.
+
+What is left, from a one-off check on 12 bad-deck tapes with J K every 8 bytes (108 chunks; the
+script is not kept): 89 chunks read right, 8 were repaired, 5 had a wrong group that looked fine to
+the reader, 3 needed a repair outside the candidates, and 6 were lost before reading (pilot missed or a
+false sync). Giving the search the three most doubtful-looking groups as well rescued none of the 5.
+
+### What it shows
+
+1. **Placing markers by time is the bigger win, and the cheaper one.** It takes chunk loss on the bad
+   deck from 41% to 20% (J K every 4 bytes) and from 38% to 23% (every 8). On a Z80 it is a running
+   sum of time and a comparison.
+2. **The repair search adds 6 to 8 points.** With both, J K every 4 bytes loses 12% of chunks on the
+   bad deck and loads 23/24 after a second pass. Every 8 bytes loses 17%, also 23/24.
+3. **That is close to P4, not past it.** P4 loses 8% and loads 24/24 after a second pass. A 2 KB
+   block takes 8% less tape than P4 with J K every 4 bytes (6.34 s against 6.91 s), and 15% less every
+   8 bytes (5.86 s).
+   On the worn deck all of them load everything. Against jitter NRZ is now clearly ahead (15 us:
+   6/6 against 1/6).
+4. **What it does not fix.** A comparator offset of 0.9 still fails every NRZ variant (0/6) where P4
+   loads 6/6: a threshold that high cuts into long runs as they sag. 20 us of jitter still fails
+   everything (at best 1/6).
+5. **The Z80 cost is in the repair.** The loader must keep the gap counts of suspect groups, about 50
+   bytes each, generate candidates, and run up to 64 CRC checks. A table-driven CRC-16 over 258 bytes is
+   roughly 15,000 T on a Z80 (an estimate, not measured), so 64 checks are about 1 million T, 0.3 s.
+   That is far more than the spare time in a chunk's pilot (section 6), so repairs would wait until the
+   block ends, with the suspects stored. None of it has been written.
+
+With markers placed by time and a repair search, 4B5B comes within a few points of P4 on the worst
+deck on 8 to 15% less tape, at the price of a much more complex loader and with the offset weakness left. On
+decks the model calls worn or better, the extra speed costs nothing in reliability. Whether that
+trade is worth it still depends on what real decks suffer from.
 
 ## Reproducing
 
 ```sh
-python3 sim/linecode.py --json build/linecode/results.json   # about 2 minutes on 10 cores
+python3 sim/linecode.py --json build/linecode/results.json   # about 3 minutes on 10 cores
 python3 sim/linecode.py --residue
 python3 sim/linecode.py --groups                               # the marker groups on the bad deck
 ```
@@ -393,73 +474,81 @@ pass.
 
 ### 4B5B, 5-cell marker /4 bytes, c570
 
-| fault | markers resync | + group clock, length fix | + tracked bias | + erasure code, 2 groups (oracle) |
-|---|---|---|---|---|
-| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| wow=0.08 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| jitter_us=10 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| jitter_us=15 | 1/6 (5), 31% | 6/6, 4% | 6/6, 7% | 6/6, 2% |
-| jitter_us=20 | 0/6, 100% | 0/6, 74% | 0/6, 85% | 0/6, 63% |
-| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| lowpass_hz=1500 | 0/6, 100% | 0/6, 100% | 0/6, 93% | 0/6, 70% |
-| azimuth_us=250 | 4/6 (5), 9% | 4/6 (5), 9% | 4/6 (5), 9% | 6/6, 4% |
-| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| offset=0.9 | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% |
-| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| highpass_hz=800 | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% |
-| snr_db=14 | 5/6 (6), 7% | 5/6 (6), 7% | 5/6 (6), 7% | 6/6, 2% |
-| dropouts_per_s=10 | 1/6 (5), 22% | 1/6 (5), 20% | 1/6 (5), 20% | 6/6, 6% |
-| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% |
-| deck=worn | 22/24 (24), 5% | 23/24 (24), 4% | 23/24 (24), 4% | 24/24, 0% |
-| deck=bad | 0/24, 100% | 0/24, 96% | 0/24, 96% | 0/24, 82% |
+| fault | markers resync | + group clock, length fix | + tracked bias | + erasure code, 2 groups (oracle) | + markers by time | + repair search |
+|---|---|---|---|---|---|---|
+| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| wow=0.08 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=10 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=15 | 1/6 (5), 31% | 6/6, 4% | 6/6, 7% | 6/6, 2% | 6/6, 7% | 6/6, 0% |
+| jitter_us=20 | 0/6, 100% | 0/6, 74% | 0/6, 85% | 0/6, 63% | 0/6, 85% | 0/6 (4), 44% |
+| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| lowpass_hz=1500 | 0/6, 100% | 0/6, 100% | 0/6, 93% | 0/6, 70% | 0/6, 93% | 0/6, 61% |
+| azimuth_us=250 | 4/6 (5), 9% | 4/6 (5), 9% | 4/6 (5), 9% | 6/6, 4% | 4/6 (5), 9% | 6/6, 4% |
+| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.9 | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=800 | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| snr_db=14 | 5/6 (6), 7% | 5/6 (6), 7% | 5/6 (6), 7% | 6/6, 2% | 5/6 (6), 7% | 6/6, 2% |
+| dropouts_per_s=10 | 1/6 (5), 22% | 1/6 (5), 20% | 1/6 (5), 20% | 6/6, 6% | 1/6 (5), 20% | 3/6 (6), 15% |
+| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% |
+| deck=worn | 22/24 (24), 5% | 23/24 (24), 4% | 23/24 (24), 4% | 24/24, 0% | 24/24, 2% | 24/24, 1% |
+| deck=bad | 0/24, 100% | 0/24, 96% | 0/24, 96% | 0/24, 82% | 0/24, 96% | 0/24, 84% |
 
 ### 4B5B, J K marker /4 bytes, c570
 
-| fault | markers resync | + group clock, length fix | + tracked bias | + erasure code, 2 groups (oracle) |
-|---|---|---|---|---|
-| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| wow=0.08 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| jitter_us=10 | 6/6, 2% | 6/6, 2% | 6/6, 0% | 6/6, 0% |
-| jitter_us=15 | 0/6 (4), 39% | 4/6 (6), 9% | 3/6 (6), 19% | 4/6 (6), 9% |
-| jitter_us=20 | 0/6, 100% | 0/6, 91% | 0/6, 98% | 0/6, 87% |
-| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| lowpass_hz=1500 | 0/6 (2), 43% | 3/6 (4), 17% | 6/6, 4% | 6/6, 2% |
-| azimuth_us=250 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| offset=0.9 | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% |
-| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| highpass_hz=800 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| snr_db=14 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| dropouts_per_s=10 | 4/6 (6), 11% | 4/6 (6), 11% | 4/6 (6), 11% | 5/6 (6), 4% |
-| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% |
-| deck=worn | 24/24, 3% | 24/24, 3% | 24/24, 3% | 24/24, 2% |
-| deck=bad | 0/24, 56% | 1/24 (7), 48% | 1/24 (7), 46% | 10/24 (23), 21% |
+| fault | markers resync | + group clock, length fix | + tracked bias | + erasure code, 2 groups (oracle) | + markers by time | + repair search |
+|---|---|---|---|---|---|---|
+| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| wow=0.08 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=10 | 6/6, 2% | 6/6, 2% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=15 | 0/6 (4), 39% | 6/6, 2% | 5/6 (6), 4% | 5/6 (6), 4% | 5/6 (6), 4% | 6/6, 2% |
+| jitter_us=20 | 0/6, 100% | 0/6, 72% | 0/6, 70% | 0/6, 50% | 0/6, 69% | 1/6 (3), 43% |
+| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| lowpass_hz=1500 | 0/6 (2), 43% | 3/6 (4), 17% | 6/6, 4% | 6/6, 2% | 6/6, 4% | 6/6, 2% |
+| azimuth_us=250 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.9 | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=800 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| snr_db=14 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| dropouts_per_s=10 | 4/6 (6), 11% | 4/6 (6), 11% | 4/6 (6), 11% | 5/6 (6), 4% | 4/6 (6), 11% | 4/6 (6), 11% |
+| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% |
+| deck=worn | 24/24, 3% | 24/24, 3% | 24/24, 3% | 24/24, 2% | 24/24, 3% | 24/24, 1% |
+| deck=bad | 0/24, 56% | 2/24 (11), 43% | 3/24 (11), 41% | 14/24 (23), 15% | 9/24 (22), 20% | 16/24 (23), 12% |
 
 ### 4B5B, J K marker /8 bytes, c570
 
-| fault | markers resync | + group clock, length fix | + tracked bias | + erasure code, 2 groups (oracle) |
+| fault | markers resync | + group clock, length fix | + tracked bias | + erasure code, 2 groups (oracle) | + markers by time | + repair search |
+|---|---|---|---|---|---|---|
+| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| wow=0.08 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=10 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=15 | 2/6 (5), 26% | 6/6, 4% | 6/6, 4% | 6/6, 0% | 6/6, 4% | 6/6, 0% |
+| jitter_us=20 | 0/6, 100% | 0/6, 78% | 0/6, 80% | 0/6 (2), 44% | 0/6, 80% | 0/6 (4), 43% |
+| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| lowpass_hz=1500 | 0/6, 54% | 2/6 (4), 39% | 4/6 (5), 13% | 6/6, 2% | 4/6 (5), 13% | 6/6, 2% |
+| azimuth_us=250 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.9 | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=800 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| snr_db=14 | 6/6, 4% | 6/6, 4% | 6/6, 4% | 6/6, 2% | 6/6, 4% | 6/6, 2% |
+| dropouts_per_s=10 | 3/6 (6), 13% | 3/6 (6), 13% | 3/6 (6), 13% | 5/6 (6), 6% | 3/6 (6), 13% | 5/6 (6), 7% |
+| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% |
+| deck=worn | 24/24, 0% | 24/24, 1% | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% |
+| deck=bad | 0/24 (5), 50% | 1/24 (12), 40% | 1/24 (11), 38% | 13/24 (24), 14% | 6/24 (17), 23% | 14/24 (23), 17% |
+
+Repair search: chunks it repaired, how many of those the CRC let through wrong (counted as lost above), and the most CRC checks one chunk took:
+
+| format | reader | repaired | wrong | most checks |
 |---|---|---|---|---|
-| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| wow=0.08 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| jitter_us=10 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| jitter_us=15 | 2/6 (5), 26% | 4/6 (6), 9% | 6/6, 7% | 6/6, 2% |
-| jitter_us=20 | 0/6, 100% | 0/6, 93% | 0/6, 96% | 0/6, 81% |
-| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| lowpass_hz=1500 | 0/6, 54% | 2/6 (4), 39% | 4/6 (5), 13% | 6/6, 2% |
-| azimuth_us=250 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| offset=0.9 | 0/6, 100% | 0/6, 100% | 0/6, 100% | 0/6, 100% |
-| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| highpass_hz=800 | 6/6, 0% | 6/6, 0% | 6/6, 0% | 6/6, 0% |
-| snr_db=14 | 6/6, 4% | 6/6, 4% | 6/6, 4% | 6/6, 2% |
-| dropouts_per_s=10 | 3/6 (6), 13% | 3/6 (6), 13% | 3/6 (6), 13% | 5/6 (6), 6% |
-| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% | 24/24, 0% |
-| deck=worn | 24/24, 0% | 24/24, 1% | 24/24, 0% | 24/24, 0% |
-| deck=bad | 0/24 (5), 50% | 1/24 (11), 44% | 1/24 (11), 41% | 9/24 (22), 17% |
+| 4B5B, 5-cell marker /4 bytes, c570 | + repair search | 158 | 1 | 64 |
+| 4B5B, J K marker /4 bytes, c570 | + repair search | 74 | 0 | 64 |
+| 4B5B, J K marker /8 bytes, c570 | + repair search | 99 | 0 | 64 |
 

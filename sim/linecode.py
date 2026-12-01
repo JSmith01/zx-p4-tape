@@ -374,7 +374,10 @@ def read_nrz(ed, fmt, p, bias, mode):
 
 
 def read_nrzm(ed, fmt, p, bias, mode, log=None):
-    """4B5B with markers. Returns (frame, flagged group numbers) or None.
+    """4B5B with markers. Returns (frame, flagged group numbers, suspects)
+    or None; a suspect is (group, gap readings in cells) for every group the
+    reader knows is doubtful: flagged, mended by the length fix, or cut out
+    by time.
 
     mode 'resync': the markers only put the reader back in step; cell from
         the pilot, bias by level, tracked bias (the best plain reader).
@@ -382,18 +385,25 @@ def read_nrzm(ed, fmt, p, bias, mode, log=None):
         are rounded with that cell (the group's length is known), and when
         the cells add up to one too many or too few, the gap whose reading
         was nearest the other side is moved by one.
-    mode 'fix+track': 'fix' with the bias tracked as well."""
+    mode 'fix+track': 'fix' with the bias tracked as well.
+    mode 'fix+track+time': also, a marker that has not turned up by the time
+        a group and its marker are due (plus 2 cells) is placed by time: the
+        group ends at the edge nearest its length, the marker at the edge
+        nearest its own end, and the group is a suspect.
+    mode '...+repair' reads as '...'; load() then repairs the suspects."""
     c = p / 4
     sizes = mark_groups(fmt.group)
     # long enough to ride through a dropout and pick up the next marker
     timeout = 2 * fmt.span * c
-    track = mode in ('resync', 'fix+track')
+    track = mode == 'resync' or mode.startswith('fix+track')
     fix = mode != 'resync'
+    by_time = '+time' in mode
     off = [0.0, 0.0]
-    out, flagged = bytearray(), []
+    out, flagged, suspects = bytearray(), [], []
     t0 = ed.t
     gi = 0
     pattern = MARKERS[fmt.mark]
+    ahead = []
 
     def gap():
         nonlocal t0
@@ -417,8 +427,8 @@ def read_nrzm(ed, fmt, p, bias, mode, log=None):
     while gi < len(sizes):
         last = gi == len(sizes) - 1
         target = 10 * sizes[gi] + 1
-        ms, marker, ahead = [], None, []
-        lost = False
+        ms, marker = [], None
+        lost = cut = False
         while True:
             g = ahead.pop(0) if ahead else gap()
             if g is None:
@@ -445,6 +455,20 @@ def read_nrzm(ed, fmt, p, bias, mode, log=None):
                     marker = sum(x for x, _ in nxt)
                     break
                 ahead = nxt
+            if by_time and sum(x for x, _ in ms) >= (target + fmt.mark_cells + 2) * c:
+                acc, cum = 0.0, [0.0]
+                for x, _ in ms:
+                    acc += x
+                    cum.append(acc)
+                i = min(range(1, len(cum)), key=lambda i: abs(cum[i] - target * c))
+                j = min(range(i + 1, len(cum)),
+                        key=lambda j: abs(cum[j] - (target + fmt.mark_cells) * c), default=None)
+                if j is not None:
+                    marker = cum[j] - cum[i]
+                    ahead = ms[j:] + ahead
+                    del ms[i:]
+                    cut = True
+                    break
             if len(ms) > 4 * target:
                 break
         if lost:
@@ -455,7 +479,7 @@ def read_nrzm(ed, fmt, p, bias, mode, log=None):
                 flagged.append(gi)
                 out += bytes(sizes[gi])
                 gi += 1
-            return bytes(out), flagged
+            return bytes(out), flagged, suspects
         span = sum(x for x, _ in ms) + (marker or 0)
         k = max(1, int(span / (fmt.span * c) + 0.5)) if marker is not None else 1
         if k > 1:                       # a marker was missed: lose the groups it spans
@@ -487,16 +511,106 @@ def read_nrzm(ed, fmt, p, bias, mode, log=None):
         if data is None:
             flagged.append(gi)
             data = bytes(sizes[gi])
+        if data is None or d or cut or gi in flagged:
+            suspects.append((gi, [x / cg for x, _ in ms]))
         out += data
         gi += 1
-    return bytes(out), flagged
+    return bytes(out), flagged, suspects
+
+
+# ---- repairing suspect groups, with the chunk's CRC as the judge
+
+REPAIR_TRIES = 64                   # CRC checks a chunk may spend; a wrong pass is ~tries/65536
+REPAIR_KEEP = 8                     # candidates kept for each suspect group
+
+
+def group_candidates(raw, target):
+    """Readings (in cells) of a doubtful group -> its likely true gap lists,
+    each with a cost (lower is likelier), only those that make a whole,
+    valid group: one edit, or two when no single edit works.
+      round the other way  a gap read near the boundary between two counts
+      merge three          an extra edge pair (hiss across a sagging run)
+                           left a tiny gap: join it with its neighbours
+      split in three       a short pulse never crossed the threshold: one
+                           gap stands for three"""
+    n = [max(1, int(x + 0.5)) for x in raw]
+    ops = []                                        # (cost, start, end, replacement)
+    for j, x in enumerate(raw):
+        other = n[j] + (1 if x > n[j] else -1)
+        if other >= 1:
+            ops.append((0.5 - abs(x - n[j]), j, j + 1, [other]))
+    for j in range(1, len(raw) - 1):
+        if raw[j] < 0.8:
+            ops.append((0.1 + raw[j], j - 1, j + 2, [max(1, int(raw[j - 1] + raw[j] + raw[j + 1] + 0.5))]))
+    for j in range(len(raw)):
+        for sh in (1, 2):
+            for a in range(1, n[j] - sh):
+                ops.append((0.6 + 0.2 * (sh - 1), j, j + 1, [a, sh, n[j] - sh - a]))
+
+    def apply(edits):
+        m = list(n)
+        for _, a, b, rep in sorted(edits, key=lambda e: -e[1]):
+            m[a:b] = rep
+        return m
+
+    def ok(m):
+        if sum(m) != target or max(m) > 4:
+            return None
+        return unbits_4b5b(''.join('0' * (k - 1) + '1' for k in m)[:-1])
+
+    found = {}
+    data = ok(n)
+    if data is not None:
+        found[data] = 0.0               # as read
+    for e in ops:
+        data = ok(apply([e]))
+        if data is not None:
+            found[data] = min(found.get(data, 9), e[0])
+    if len(found) <= 1:
+        flips = sorted((e for e in ops if e[3] and len(e[3]) == 1 and e[2] - e[1] == 1), key=lambda e: e[0])[:8]
+        for e1 in flips + [e for e in ops if e[2] - e[1] != 1 or len(e[3]) != 1]:
+            for e2 in flips:
+                if e1 is e2 or not (e1[2] <= e2[1] or e2[2] <= e1[1]):
+                    continue
+                data = ok(apply([e1, e2]))
+                if data is not None:
+                    found[data] = min(found.get(data, 9), e1[0] + e2[0])
+    return sorted(found.items(), key=lambda kv: kv[1])[:REPAIR_KEEP]
+
+
+def frame_ok(frame, layout):
+    idx = frame[1]
+    return (frame[0] == BLOCK_ID and frame[2] == idx ^ 0xff and idx in layout
+            and p4format.crc16(frame[:2] + frame[3:259]) == int.from_bytes(frame[259:], 'big'))
+
+
+def repair(frame, suspects, fmt, layout):
+    """Try the suspects' candidates, likeliest combinations first, until the
+    CRC passes. Returns (frame or None, CRC checks spent)."""
+    sizes = mark_groups(fmt.group)
+    starts = [sum(sizes[:g]) for g in range(len(sizes))]
+    combos = [()]
+    for g, raw in suspects:
+        cands = group_candidates(raw, 10 * sizes[g] + 1)
+        if not cands:
+            return None, 0
+        combos = sorted((c + ((g, d, w),) for c in combos for d, w in cands),
+                        key=lambda c: sum(w for _, _, w in c))[:REPAIR_TRIES]
+    for tries, combo in enumerate(combos, 1):
+        f = bytearray(frame)
+        for g, data, _ in combo:
+            f[starts[g]:starts[g] + sizes[g]] = data
+        if frame_ok(f, layout):
+            return bytes(f), tries
+    return None, len(combos)
 
 
 DECODERS = {
     'p4': [('untracked', False), ('tracked', True)],
     'nrz': [('pilot cell', 0), ('+ bias by level', 1), ('+ tracked bias', 2)],
     'nrzm': [('markers resync', 'resync'), ('+ group clock, length fix', 'fix'),
-             ('+ tracked bias', 'fix+track')],
+             ('+ tracked bias', 'fix+track'), ('+ markers by time', 'fix+track+time'),
+             ('+ repair search', 'fix+track+time+repair')],
 }
 
 ERASE_GROUPS = 2                    # flagged groups an erasure code is assumed to refill
@@ -510,21 +624,32 @@ def load(signal, fmt, mode, layout, truth=None):
     db = 0.42 * (570 if fmt.kind == 'p4' else fmt.cell)
     ed = Edges(signal, db)
     good, saved = set(), set()
+    stats = {'repaired': 0, 'wrong': 0, 'tries': 0}
     while True:
         r = find_pilot(ed, fmt)
         if r is None:
-            return good, good | saved
+            return good, good | saved, stats
         p, bias, _ = r
-        flagged = []
+        flagged, suspects = [], []
         if fmt.kind == 'p4':
             frame = read_p4(ed, p, mode)
         elif fmt.kind == 'nrz':
             frame = read_nrz(ed, fmt, p, bias, mode)
         else:
             r = read_nrzm(ed, fmt, p, bias, mode)
-            frame, flagged = r if r else (None, [])
+            frame, flagged, suspects = r if r else (None, [], [])
         if frame is None or len(frame) != FRAME_BYTES:
             continue
+        if 'repair' in str(mode) and suspects and not frame_ok(frame, layout):
+            fixed, tries = repair(frame, suspects, fmt, layout)
+            stats['tries'] = max(stats['tries'], tries)
+            if fixed is not None:
+                stats['repaired'] += 1
+                if truth and truth.get(fixed[1]) != fixed:
+                    stats['wrong'] += 1         # the CRC let a wrong repair through
+                    continue
+                good.add(fixed[1])
+                continue
         if truth and 0 < len(flagged) <= ERASE_GROUPS:
             bad = {g * fmt.group + i for g in flagged for i in range(fmt.group)}
             for idx, want in truth.items():
@@ -532,8 +657,7 @@ def load(signal, fmt, mode, layout, truth=None):
                     saved.add(idx)
                     break
         idx = frame[1]
-        if (frame[0] == BLOCK_ID and frame[2] == idx ^ 0xff and idx in layout
-                and p4format.crc16(frame[:2] + frame[3:259]) == int.from_bytes(frame[259:], 'big')):
+        if frame_ok(frame, layout):
             good.add(idx)
 
 
@@ -567,12 +691,14 @@ def trial(job):
     truth = {i: p4format.frame(BLOCK_ID, i, body) for i, body in p4format.chunks(payload, GROUP)}
     out = []
     for name, mode in DECODERS[fmt.kind]:
-        g1, e1 = load(s1, fmt, mode, layout, truth)
-        g2, e2 = load(s2, fmt, mode, layout, truth)
-        out.append((fmt.name, name, label, len(g1), len(layout), whole(g1, n), whole(g1 | g2, n)))
+        g1, e1, st1 = load(s1, fmt, mode, layout, truth)
+        g2, e2, st2 = load(s2, fmt, mode, layout, truth)
+        out.append((fmt.name, name, label, len(g1), len(layout), whole(g1, n), whole(g1 | g2, n),
+                    st1['repaired'] + st2['repaired'], st1['wrong'] + st2['wrong'],
+                    max(st1['tries'], st2['tries'])))
         if fmt.kind == 'nrzm' and mode == 'fix+track':
             out.append((fmt.name, f'+ erasure code, {ERASE_GROUPS} groups (oracle)', label,
-                        len(e1), len(layout), whole(e1, n), whole(e1 | e2, n)))
+                        len(e1), len(layout), whole(e1, n), whole(e1 | e2, n), 0, 0, 0))
     return out
 
 
@@ -600,7 +726,7 @@ def self_test():
     for fmt in FORMATS:
         for name, mode in DECODERS[fmt.kind]:
             for clock in (channel.CLOCK_48, channel.CLOCK_128):
-                good, _ = load(channel.ideal(fmt.pulses(payload), clock), fmt, mode, layout)
+                good, _, _ = load(channel.ideal(fmt.pulses(payload), clock), fmt, mode, layout)
                 assert good == layout, (fmt.name, name, clock, sorted(layout - good))
 
 
@@ -762,7 +888,13 @@ def main():
 def report(results):
     cols = list(dict.fromkeys((f, d) for f, d, *_ in results))
     cells = {}
-    for f, d, label, good, total, ok1, ok2 in results:
+    rep = {}
+    for f, d, label, good, total, ok1, ok2, *extra in results:
+        if extra and extra[0]:
+            r = rep.setdefault((f, d), [0, 0, 0])
+            r[0] += extra[0]
+            r[1] += extra[1]
+            r[2] = max(r[2], extra[2])
         c = cells.setdefault((label, f, d), [0, 0, 0, 0, 0])
         c[0] += ok1
         c[1] += ok2
@@ -782,6 +914,14 @@ def report(results):
                 row.append(f'{ok1}/{n}' + (f' ({ok2})' if ok2 != ok1 else '')
                            + f', {100 * bad / total:.0f}%')
             print(f'| {label} | ' + ' | '.join(row) + ' |')
+        print()
+    if rep:
+        print('Repair search: chunks it repaired, how many of those the CRC let through wrong '
+              '(counted as lost above), and the most CRC checks one chunk took:\n')
+        print('| format | reader | repaired | wrong | most checks |')
+        print('|---|---|---|---|---|')
+        for (f, d), (n, w, t) in rep.items():
+            print(f'| {f} | {d} | {n} | {w} | {t} |')
         print()
 
 

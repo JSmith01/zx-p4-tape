@@ -518,9 +518,9 @@ matters only to a code that corrects errors inside a chunk.
 A later model experiment, [experiments/nrz-line-codes.md](experiments/nrz-line-codes.md), measured
 4B5B (NRZI) and 8b/10b (NRZ) on the same decks. Single-interval timing error on the bad deck is 53 to
 65 T rms after removing a bias for each level, from droop inside long runs. The best of them loads
-the bad deck 9/24 against P4's 21/24. Markers between groups of bytes, with a length check that mends one
-misread gap a group, help where errors are single misreads (jitter) but not on the bad deck, where
-most errors are lost or extra edges.
+the bad deck 9/24 against P4's 21/24. Markers between groups of bytes, placed by time when
+missed, with a length check and a repair search judged by the CRC, bring 4B5B to 12% of chunks lost on
+the bad deck against P4's 8%, on 8% less tape.
 
 ### 4.4 Eight period lengths
 
