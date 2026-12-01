@@ -776,6 +776,9 @@ the ROM's 5, and every block after a second pass.
   failing), the ROM's at about 28 us, 2x two-length at about 17 us. The reference decks have 3 to 6 us;
   real decks are unmeasured. The remedy is a wider step (D = 684 costs 9% of speed), which the loader's
   constants do not offer: only the three profiles exist.
+  A model experiment, [experiments/p4-repair-sync.md](experiments/p4-repair-sync.md), repairs failed
+  chunks by trying their least certain symbols against the CRC: P4 570 then loads every block at
+  15 us, with no change to the format.
 - **Hiss below about 10 dB SNR** breaks every format, the ROM's too; 14 dB loads in all of them.
 - **The block length is not on the tape.** The program must know it and pass it in `DE`. The loader
   writes exactly `length` bytes (the last chunk's padding is dropped) but cannot tell a short block from
