@@ -22,7 +22,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SJASMPLUS = ROOT.parent / 'zx3d' / '.tools' / 'sjasmplus' / 'sjasmplus'
-EXPORT = ['load', 'resume', 'save', 'got', 'total', 'fixed', 'status', 'seen_id', 'seen_index',
+EXPORT = ['load', 'resume', 'save', 'got', 'total', 'fixed', 'repaired', 'status', 'seen_id', 'seen_index',
           'hint', 'hint_dist', 'hint_chunk',
           'fast_start', 'fast_end']
 
@@ -37,7 +37,7 @@ def number(text):
 def config_lines(a):
     lines = [f'P4_WORK equ {a.work}', f'P4_PROFILE equ {a.profile}', f'P4_TRACK equ {int(a.track)}',
              f'P4_PARITY equ {int(a.parity)}', f'P4_GUIDED equ {int(a.guided)}',
-             f'P4_REPEAT_LIMIT equ {a.repeat_limit}']
+             f'P4_REPEAT_LIMIT equ {a.repeat_limit}', f'P4_REPAIR equ {int(a.repair)}']
     if a.parity:
         if a.parbuf is None:
             sys.exit('--parbuf is needed with parity (or pass --no-parity)')
@@ -79,6 +79,8 @@ def main():
     p.add_argument('--no-parity', dest='parity', action='store_false')
     p.add_argument('--guided', action='store_true')
     p.add_argument('--repeat-limit', type=int, default=2)
+    p.add_argument('--repair', action='store_true',
+                   help='mend chunks with a bad CRC from their least certain symbols (needs tracking, not guided)')
     p.add_argument('--hook', type=number, help='address of the program\'s hook routine')
     p.add_argument('--save', action='store_true', help='also include the saver, p4.save')
     p.add_argument('--save-parity', type=number, help='the saver\'s 256-byte parity buffer (default --parbuf)')
@@ -117,7 +119,7 @@ def main():
     work_size = sym.get('P4_WORK_SIZE', 0x800 if a.guided else 0x500)
     info = {'files': files, 'entries': exported, 'work': a.work, 'work_size': work_size,
             'parbuf': a.parbuf if a.parity else None, 'groups': a.groups if a.parity else 0,
-            'profile': a.profile, 'track': a.track, 'parity': a.parity, 'guided': a.guided,
+            'profile': a.profile, 'track': a.track, 'parity': a.parity, 'guided': a.guided, 'repair': a.repair,
             'hook': a.hook, 'save': a.save}
     out.with_suffix('.json').write_text(json.dumps(info, indent=2) + '\n')
     inc = [f'; P4 loader built by tools/p4build.py: {" ".join(sys.argv[1:])}']

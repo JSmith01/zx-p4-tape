@@ -253,14 +253,18 @@ def load(signal, opts, layout, truth=None):
             if r is None:
                 break
             frame, soft = r
-            # flywheel: pilot-length periods among the first 8 symbols (a
-            # period of two pilot halves lies 0.875 of a pilot half past the
-            # top threshold; no real symbol lies more than 0.125 from one)
-            # mean the "sync" was a glitch inside the pilot. Look for the sync again from just after
-            # it, with the calibration in hand. (The Z80 would see this after
-            # the first byte; the model reads on and goes back.)
-            if 'flywheel' in opts and sum(soft[i][0] > 0.4 * PILOT for i in range(8)) >= 2:
-                det.pos = origin + 1
+            # flywheel: a pilot-length period among the first byte's symbols
+            # (two pilot halves lie 0.875 of a pilot half past the top
+            # threshold; no real symbol lies more than 0.125 from one) means
+            # the "sync" was a glitch inside the pilot. Look for the sync
+            # again, with the calibration in hand, from where a real loader
+            # would notice: the end of that symbol. (The model reads on and
+            # goes back to that point.)
+            pilotlike = [i for i in range(4) if soft[i][0] > 0.4 * PILOT]
+            if 'flywheel' in opts and pilotlike:
+                # resume where a real loader would be: just after the first
+                # pilot-length symbol among the first byte's four
+                det.pos = origin + 1 + 2 * (pilotlike[0] + 1)
                 stats['flywheel'] += 1
                 frame = None
                 continue

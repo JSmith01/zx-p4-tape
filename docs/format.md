@@ -233,7 +233,7 @@ halves, 72 960 T, so the margin is about 37 400 T (16 halves). The guided loader
 ### 2.6 Quiet, restarts, the end of a block
 
 `find_sync` gives up ("no chunk") on a timeout (no edge for 112 passes) or when the restart budget is
-spent. Each pilot candidate that fails (a half too short) counts a restart in IY; 16 * 256 = 4096 of
+spent. Each pilot candidate that fails (a half too short) counts a restart in `RESTARTS`; 16 * 256 = 4096 of
 them without a chunk give up too. Any framed chunk (261 bytes read, good or bad, any block id) resets
 both counters.
 
@@ -776,9 +776,9 @@ the ROM's 5, and every block after a second pass.
   failing), the ROM's at about 28 us, 2x two-length at about 17 us. The reference decks have 3 to 6 us;
   real decks are unmeasured. The remedy is a wider step (D = 684 costs 9% of speed), which the loader's
   constants do not offer: only the three profiles exist.
-  A model experiment, [experiments/p4-repair-sync.md](experiments/p4-repair-sync.md), repairs failed
-  chunks by trying their least certain symbols against the CRC: P4 570 then loads every block at
-  15 us, with no change to the format.
+  The `P4_REPAIR` build option ([experiments/p4-repair-sync.md](experiments/p4-repair-sync.md),
+  integration.md) repairs failed chunks by trying their least certain symbols against the CRC: P4 570
+  then loads every block at 15 us (6/6 on the Z80 core, against 1/6), with no change to the format.
 - **Hiss below about 10 dB SNR** breaks every format, the ROM's too; 14 dB loads in all of them.
 - **The block length is not on the tape.** The program must know it and pass it in `DE`. The loader
   writes exactly `length` bytes (the last chunk's padding is dropped) but cannot tell a short block from

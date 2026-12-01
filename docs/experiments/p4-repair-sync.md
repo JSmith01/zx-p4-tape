@@ -1,6 +1,7 @@
 # Experiment: CRC-aided repair and a sturdier sync for P4
 
-Status: model only, 1 December 2026. Branch `experiment/p4-repair-sync`. Script: `sim/p4model.py`.
+Status: model, then built into the Z80 loader as `P4_REPAIR` (1 December 2026). Branch
+`experiment/p4-repair-sync`. Model: `sim/p4model.py`. Loader: `src/`, option `P4_REPAIR`.
 
 ## Where this comes from
 
@@ -48,9 +49,11 @@ The readers:
   first 16 that came within 57 T of a threshold (about one and a half passes of the 38 T loop), sorted
   afterwards. Keeping a sorted "12 nearest" list during loading would not fit the time between edges.
   57 T was chosen from 57, 76 and 114: at 114 the 16 places fill up too early.
-- **+ flywheel**: if 2 of the first 8 symbols after a sync are pilot-length (a period of two pilot
-  halves lies 0.875 of a pilot half past the top threshold; no real symbol lies more than 0.125 from
-  one), look for the sync again from just after the false one, with the same calibration.
+- **+ flywheel**: if one of the 4 symbols of the first byte after a sync is pilot-length (a period of
+  two pilot halves lies 0.875 of a pilot half past the top threshold; no real symbol lies more than
+  0.125 from one), look for the sync again with the same calibration, from the end of that symbol,
+  where a real loader would notice. (A first version went back to just after the false sync, which a
+  loader reading the tape as it plays cannot do.)
 - **+ Z80 repair + flywheel**: both.
 
 The sweep compares every repaired chunk with the tape and counts a wrong one as lost.
@@ -79,7 +82,7 @@ tables below).
 
 Over all the sweep's tapes the repair fixed 81 chunks (Z80 rule) and 87 (top 12) in profile 570, with
 no wrong frame let through. In the 855 T sync runs it fixed 93 (Z80 rule) and let **one wrong frame
-through**, and 100 (top 12) with none. The flywheel resynced 40 times.
+through**, and 100 (top 12) with none. The flywheel resynced 38 times.
 
 ## What it shows
 
@@ -120,14 +123,79 @@ None of this is written. Estimates:
 ## Recommendation
 
 Worth building into the Z80 loader as options: the repair with the Z80 rule, guarded as in point 4,
-and the flywheel. Both leave the format as it is. Then check them on the Z80 core with `sim/sweep.py`,
-and in the end on real tape, where the size of real decks' edge jitter decides how much the repair is
-worth.
+and the flywheel. Both leave the format as it is. That is now done; see the next section.
+
+## The Z80 version
+
+Both ideas are in the library loader behind `P4_REPAIR equ 1` (docs/integration.md, "Repair"). Built
+without it, the loader works as before; only its pilot-restart counter moved from IY to memory.
+
+### How it fits
+
+- **Noting, in the timed part.** After each symbol's first edge the loader had about 96 T of idle
+  debounce. 81 T of it now look up the previous symbol's count in a 256-byte table (`NEARP`, indexed by
+  twice the count) and store the code in a per-symbol buffer (`SYMS`, one byte a symbol, through IX;
+  the table through IY). Calibration marks the 12 counts within 1.5 counts of the three thresholds,
+  with the direction and the distance, and clears them before the next. `tools/gen_timing.py` counts
+  the 81 T, and the threshold eye on a clean tape is unchanged (5.5 to 6.5 counts in every profile).
+- **The flywheel, in the same place.** One compare against a count two steps past the top threshold.
+  In the first byte of a chunk, a symbol that long sends the loader back to the sync search with its
+  calibration. Later in a chunk it reads on, because looking for a sync inside data would find a false
+  one and run into the next chunk.
+- **Remembering, after a bad CRC.** When a chunk with a good header fails its CRC, the loader scans
+  `SYMS` for notes (8 codes at a time), keeps up to 16 with the chunk's CRC in one of 16 slots, and
+  copies the chunk's bytes to where they belong. This takes about 21,000 T of the next pilot. A chunk
+  heard this way also counts as part of the block, so a tape whose every chunk fails its CRC ends
+  when it goes quiet instead of waiting for ever.
+- **Repairing, at the end.** Before parity rebuilds anything, each remembered chunk that parity can't
+  rebuild is tried: the noted symbols at the value across their threshold, singly and in pairs, the
+  nearest first, at most 64 CRC checks of about 23,000 T each. Notes in the header and in the last
+  chunk's padding are left out; notes in the CRC bytes change the stored CRC instead.
+
+Costs, from `tools/p4build.py`: the timing part grows from 441 to 556 bytes, the rest from 712 to
+1,596, the work area from 1,280 to 3,168 bytes. After a good chunk the loader needs about 430 T more
+before the next sync search; after a bad one about 21,000 T more (51,000 T after the chunk in all,
+against the 73,000 T the pilot allows at nominal speed and 57,000 T at 28% fast).
+
+### Results on the Z80 core
+
+`sim/sweep.py`, 2 KB blocks with 8+1 parity, `(n)` after a second pass:
+
+| fault | ROM | P4 570 | P4 570, repair |
+|---|---|---|---|
+| jitter 12.5 us | 6/6 | 6/6 | 6/6 |
+| **jitter 15 us** | 6/6 | **1/6 (2)** | **6/6** |
+| jitter 17.5 us | 6/6 | 0/6 | 0/6 (1) |
+| jitter 20 us | 6/6 | 0/6 | 0/6 |
+| hiss 12 dB | 0/6 | 0/6 (2) | 0/6 (1) |
+| worn deck | 22/24 | 24/24 | 24/24 |
+| bad deck | 5/24 (11) | 21/24 (24) | 22/24 (24) |
+
+Every other point (speed ±30%, wow 8%, jitter 10 us, a 1.5 kHz treble cut, azimuth 250 us, offset
+0.9, hiss 14 dB, dropouts 10/s, the good deck) gives the same result for both. The P4 570 column matches
+format.md section 5.9 on every row both sweeps run.
+
+A separate run of 120 loads with repair on (30 each at 15, 17.5 and 20 us of jitter and on the bad
+deck) repaired 127 chunks and returned no block with wrong data. At 15 us it loaded 30 of 30.
+
+`tests/test_loader.py` adds clean loads of the repair build in every profile, with and without
+parity, its threshold eye, and six cases on hand-made tapes:
+- two misread chunks in a group (repair mends one, parity the other);
+- one misread chunk in a group, which is left to parity;
+- misreads in the short last chunk, in a CRC byte, and two in one chunk;
+- a misread a whole step off, which is not guessed at;
+- a false sync 12 pilot halves before the real one;
+- the caller's registers kept.
+
+What the Z80 version does not do yet: work with guided rewinds, or give the repair a cheaper CRC
+check than recomputing all 258 bytes.
 
 ## Reproducing
 
 ```sh
-python3 sim/p4model.py            # about 2 minutes on 10 cores
+python3 sim/p4model.py            # the model, about 2 minutes on 10 cores
+python3 sim/sweep.py              # the Z80 loader, repair included, about 3 minutes
+python3 tests/test_loader.py      # about 8 minutes
 ```
 
 ## Full results
@@ -187,8 +255,8 @@ What each idea did over all tapes (both passes): chunks repaired, of which the C
 | P4 570 | as now | 0 | 0 | 0 |
 | P4 570 | + repair (top 12) | 87 | 0 | 0 |
 | P4 570 | + repair (Z80 rule) | 81 | 0 | 0 |
-| P4 570 | + flywheel | 0 | 0 | 40 |
-| P4 570 | + Z80 repair + flywheel | 81 | 0 | 40 |
+| P4 570 | + flywheel | 0 | 0 | 38 |
+| P4 570 | + Z80 repair + flywheel | 81 | 0 | 38 |
 | P4 570, sync 855 | as now | 0 | 0 | 0 |
 | P4 570, sync 855 | + repair (top 12) | 100 | 0 | 0 |
 | P4 570, sync 855 | + repair (Z80 rule) | 93 | 1 | 0 |

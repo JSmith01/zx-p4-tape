@@ -29,9 +29,11 @@ FORMATS = {
     'P4 570': Options(profile=570),
     'P4 570, no parity': Options(profile=570),
     'P4 855': Options(profile=855),
+    'P4 570, repair': Options(profile=570, repair=1),
 }
-POINTS = [('speed', 0.3), ('speed', -0.3), ('wow', 0.08), ('jitter_us', 10), ('jitter_us', 20),
-          ('lowpass_hz', 1500), ('azimuth_us', 250), ('offset', 0.9), ('snr_db', 14), ('dropouts_per_s', 10)]
+POINTS = [('speed', 0.3), ('speed', -0.3), ('wow', 0.08), ('jitter_us', 10), ('jitter_us', 12.5),
+          ('jitter_us', 15), ('jitter_us', 17.5), ('jitter_us', 20), ('lowpass_hz', 1500),
+          ('azimuth_us', 250), ('offset', 0.9), ('snr_db', 14), ('snr_db', 12), ('dropouts_per_s', 10)]
 
 
 def rom_load(signal, payload):

@@ -1,6 +1,6 @@
 """The loader on the Z80 core: every build option, exact lengths, parity,
 resume, guided rewinds, the hook, arguments, registers, other blocks, the
-threshold eye, a worn deck on four Spectrum models.
+threshold eye, a worn deck on four Spectrum models, repair and the flywheel.
 
     python3 tests/test_loader.py            # about 3 minutes on 10 cores
 """
@@ -238,6 +238,107 @@ def other_block():
         f'status {r.status} events {sorted(set(r.hook_events))} seen {r.var("seen_id"):02x}/{r.var("seen_index")}'
 
 
+def misread(p, data, group, opt, index, symbols):
+    """Misread symbols of a chunk by a hair: lengthen both halves of each by
+    160 T, so the period lands 35 T past the threshold above: past the
+    loop's 19 T of doubt, and inside the 1.5 counts (57 T) that repair looks
+    at. (A symbol 3 is shortened instead.) `symbols` are numbers within the
+    frame (0 = the block id's top two bits)."""
+    q = list(p)
+    span = [s for s in chunk_spans(data, group, opt) if s[0] == index][0]
+    for j in symbols:
+        k = span[1] + 2 * j
+        d = -160 if q[k] == p4format.PROFILES[str(opt.profile)].halves[3] else 160
+        q[k] += d
+        q[k + 1] += d
+    return q
+
+
+def repair_two():
+    """Two chunks of one group misread: parity can't rebuild both. Repair
+    mends one, then leaves the other to parity."""
+    data = payload(3000, 9)
+    out = []
+    for rep in (0, 1):
+        opt = Options(repair=rep)
+        p = pulses(data, 4, opt)
+        q = misread(misread(p, data, 4, opt, 1, [400]), data, 4, opt, 2, [900, 1001])
+        r = harness.load(ideal(q), 3000, ID, 4, opt)
+        out.append((r.status, r.mem(0x6000, 3000) == data, r.var('repaired') if rep else 0, r.var('fixed')))
+    ok = out[0][0] == 1 and out[1] == (0, True, 1, 1)
+    return 'repair and parity mend two misread chunks of a group', ok, str(out)
+
+
+def repair_guard():
+    """One misread chunk in a group: parity rebuilds it, repair leaves it."""
+    opt = Options(repair=1)
+    data = payload(3000, 10)
+    p = pulses(data, 4, opt)
+    r = harness.load(ideal(misread(p, data, 4, opt, 5, [300])), 3000, ID, 4, opt)
+    ok = r.status == 0 and r.mem(0x6000, 3000) == data and r.var('fixed') == 1 and r.var('repaired') == 0
+    return 'repair leaves to parity what parity can do', ok, f'status {r.status} fixed {r.var("fixed")} repaired {r.var("repaired")}'
+
+
+def repair_edges():
+    """No parity: a misread in the short last chunk's data, one in a CRC byte,
+    and one past the last chunk's length (the padding is known to be zero)."""
+    opt = Options(repair=1, parity=0)
+    data = payload(2600, 11)                     # chunk 10 holds 40 bytes
+    p = pulses(data, 0, opt)
+    q = misread(p, data, 0, opt, 10, [4 * (3 + 20)])              # data byte 20
+    q = misread(q, data, 0, opt, 3, [4 * 259 + 1])                # CRC high byte
+    q = misread(q, data, 0, opt, 7, [4 * (3 + 100) + 2, 4 * (3 + 150) + 1])  # two in one chunk
+    r = harness.load(ideal(q), 2600, ID, 0, opt, dest=0x6010)
+    ok = (r.status == 0 and r.mem(0x6010, 2600) == data and r.var('repaired') == 3
+          and r.mem(0x6010 + 2600, 32) == bytes(32))
+    return 'repair: the short last chunk, a CRC byte, two in a chunk', ok, \
+        f'status {r.status} repaired {r.var("repaired")}'
+
+
+def repair_too_far():
+    """A clear misread, a whole step off, is not tried: the chunk is lost."""
+    opt = Options(repair=1, parity=0)
+    data = payload(1000, 12)
+    p = pulses(data, 0, opt)
+    q = list(p)
+    span = [s for s in chunk_spans(data, 0, opt) if s[0] == 1][0]
+    k = next(i for i in range(span[1] + 40, span[2], 2) if q[i] == 570)
+    q[k] += 285
+    q[k + 1] += 285
+    r = harness.load(ideal(q), 1000, ID, 0, opt)
+    ok = r.status == 1 and r.var('repaired') == 0
+    return 'repair: a confident misread is not guessed at', ok, f'status {r.status} repaired {r.var("repaired")}'
+
+
+def flywheel():
+    """A hiss glitch in a chunk pilot, after calibration, fakes a sync."""
+    data = payload(2048, 13)
+    out = []
+    for rep in (0, 1):
+        opt = Options(repair=rep)
+        p = pulses(data, 0, opt)
+        span = [s for s in chunk_spans(data, 0, opt) if s[0] == 3][0]
+        at = span[1] - 2 - 12                    # 12 pilot halves before the sync
+        q = list(p)
+        q[at:at + 1] = [300, 300, q[at] - 600]
+        r = harness.load(ideal(q), 2048, ID, 0, opt)
+        out.append(r.status)
+    return 'flywheel: a false sync in the pilot costs nothing', out == [1, 0], str(out)
+
+
+def repair_registers():
+    opt = Options(repair=1)
+    data = payload(300)
+    regs = {'iy': 0x5c3a, 'h_': 0x27, 'l_': 0x58, 'b_': 0x12, 'c_': 0x34, 'd_': 0x56, 'e_': 0x78,
+            'a_': 0x9a, 'f_': 0xbc, 'iff1': 1, 'iff2': 1}
+    r = harness.load(ideal(pulses(data, 0, opt)), 300, ID, 0, opt, dest=0x7000, regs=regs)
+    c = r.cpu
+    kept = (c.ix == 0x7000 and c.iy == 0x5c3a and (c.h_, c.l_, c.b_, c.c_, c.d_, c.e_, c.a_, c.f_)
+            == (0x27, 0x58, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc) and c.iff1 == 1)
+    return 'repair build keeps IX, IY, the alternate set', r.status == 0 and kept, \
+        f'ix {c.ix:04x} iy {c.iy:04x}'
+
+
 def single(fn):
     return fn()
 
@@ -252,16 +353,23 @@ def main():
                     for n in (1, 257, 3000):
                         for g in ((0, 3) if parity else (0,)):
                             jobs.append((clean, (opt, n, g)))
+                    if track and not guided:            # repair needs tracking
+                        opt = Options(profile=profile, track=1, parity=parity, repair=1)
+                        for n in (1, 257, 3000):
+                            for g in ((0, 3) if parity else (0,)):
+                                jobs.append((clean, (opt, n, g)))
     for profile in (570, 855, 427):
         for track in (0, 1):
             jobs.append((eye, (Options(profile=profile, track=track), 4)))
+        jobs.append((eye, (Options(profile=profile, repair=1), 4)))
     for machine in ('48k', '128k', 'plus3', 'pentagon'):
         for seed in range(2):
             jobs.append((worn, (machine, seed)))
     for job in ((0, True), (8, False)):              # about 5 minutes each
         jobs.append((guided_big, job))
     for fn in (parity_one, parity_last, parity_two_then_resume, guided_rewind, guided_parity_no_rewind,
-               args, registers, hook_abort, other_block):
+               args, registers, hook_abort, other_block, repair_two, repair_guard, repair_edges,
+               repair_too_far, flywheel, repair_registers):
         jobs.append((single, fn))
     for opt in {j[1][0] for j in jobs if j[0] is clean}:
         harness.build(opt)

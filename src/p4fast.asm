@@ -17,13 +17,16 @@ fast_start:
 ; Find a pilot, calibrate on it, wait for the sync and fall into the chunk.
 ; Z: timed out (no edge for twice a pilot half) or the chunk broke off.
 ; NZ: STAGE holds the chunk. Uses everything; HL' and BC' as read_bit says.
+; With P4_REPAIR it also uses IX and IY, and NEARP must be clear on entry.
 find_sync:
     in a,($fe)
     and $40
     ld e,a                      ; E: the level now, as bit 6
 .restart:
-    inc iy                      ; IY: pilot restarts, a budget kept by the caller
-    ld a,iyh
+    ld hl,(RESTARTS)            ; pilot restarts, a budget kept by the caller
+    inc hl
+    ld (RESTARTS),hl
+    ld a,h
     cp RESTART_HI
     jr c,.lock_on
     xor a                       ; Z: let the caller look at the budget
@@ -135,12 +138,55 @@ find_sync:
     dec a
     add a,d
     ld (CENTRES+3),a
+    IF @P4_REPAIR
+    ; Mark NEARP, by 2*count: within 1.5 counts of a threshold (about 57 T)
+    ; a symbol is worth trying across it if its chunk fails. Bit 6: the
+    ; other symbol is the one above; bit 7: 1.5 counts away, not 0.5.
+    ld h,HIGH NEARP
+    ld a,b
+    call .mark
+    ld a,e
+    call .mark
+    ld a,c
+    call .mark
+    ld a,d                      ; a count 2 steps past T3 is pilot, not data:
+    add a,a                     ; the sync was a glitch inside the pilot
+    add a,c
+    jr c,.never
+    add a,a
+    jr .fly_set
+.never:
+    ld a,$ff
+.fly_set:
+    ld (fly_cp+1),a
+    ld ix,SYMS
+    ld iy,NEARP
+    ENDIF
     ld a,(CENTRES)              ; the first symbol has nothing to follow
     ex af,af'
     exx
     ld hl,CENTRES
     ld de,0                     ; E': the offset in eighths of a count
     exx
+    ENDIF
+    IF @P4_REPAIR
+    jr .marked
+.mark:                          ; A = a threshold T: mark T-2 .. T+1
+    add a,a
+    sub 4
+    ld l,a
+    ld (hl),$c1
+    inc l
+    inc l
+    ld (hl),$41
+    inc l
+    inc l
+    ld (hl),$01
+    inc l
+    inc l
+    ld (hl),$81
+    ret
+.marked:
     ENDIF
     pop hl                      ; 64 times the mean again
     add hl,hl
@@ -224,6 +270,18 @@ read_bit_h1:
     IF @P4_TRACK
     exx
     ex af,af'                   ; 2*B of the last symbol
+    IF @P4_REPAIR
+    ld d,a                      ; 81 T: note how near a threshold it came
+    ld iyl,a
+    ld a,(iy+0)
+    ld (ix+0),a
+    inc ix
+    ld a,d
+fly_cp:
+    cp $ff                      ; pilot-length? (set at calibration)
+    jp nc,flywheel
+fly_ret:
+    ENDIF
     sub (hl)                    ; e: its error, in half counts
     sra a
     add a,e
@@ -305,8 +363,38 @@ t3:
     ld b,BDB
     jp read_bit_h1
 .done:
-    inc a                       ; NZ: the chunk is in
+    IF @P4_REPAIR
+    ex af,af'                   ; note the last symbol too
+    ld iyl,a
+    ld a,(iy+0)
+    ld (ix+0),a
+    ENDIF
+    or 1                        ; NZ: the chunk is in
     ret
+
+    IF @P4_REPAIR
+; A pilot-length symbol, in the alternate registers. In the first byte the
+; sync was a hiss glitch inside the pilot: look for the sync again with the
+; calibration in hand. Later the chunk is damaged anyway: read on.
+flywheel:
+    ld a,c                      ; BC': bytes still to read
+    cp LOW 261
+    jr nz,.damaged
+    ld a,b
+    cp HIGH 261
+    jr nz,.damaged
+    ld de,0
+    ld hl,CENTRES
+    ld a,(hl)
+    ex af,af'
+    ld ix,SYMS
+    exx
+    ld hl,STAGE
+    jp find_sync.seek
+.damaged:
+    ld a,d
+    jp fly_ret
+    ENDIF
 
 fast_end:
 

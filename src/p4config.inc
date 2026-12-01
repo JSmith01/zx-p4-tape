@@ -9,6 +9,10 @@
 ;   P4_PARITY        1: rebuild a lost chunk per group from parity      (1)
 ;   P4_GUIDED        1: tell the player when and how far to rewind      (0)
 ;   P4_REPEAT_LIMIT  guided: rewinds for one chunk before "damaged"     (2)
+;   P4_REPAIR        1: mend chunks with a bad CRC from their least
+;                    certain symbols, and resync after a false sync     (0)
+;   P4_REPAIR_SLOTS  repair: bad chunks remembered for repair           (16)
+;   P4_REPAIR_TRIES  repair: CRC checks spent on one chunk at most      (64)
 ;   P4_HOOK          address of a routine called between chunks    (none)
 ;   P4_FAST_ANYWHERE 1: allow p4fast.asm outside $8000-$BFFF           (0)
 ;
@@ -38,6 +42,15 @@ P4_PARBUF_GROUPS equ 16
     IF !EXIST P4_FAST_ANYWHERE
 P4_FAST_ANYWHERE equ 0
     ENDIF
+    IF !EXIST P4_REPAIR
+P4_REPAIR equ 0
+    ENDIF
+    IF !EXIST P4_REPAIR_SLOTS
+P4_REPAIR_SLOTS equ 16
+    ENDIF
+    IF !EXIST P4_REPAIR_TRIES
+P4_REPAIR_TRIES equ 64
+    ENDIF
 
     ASSERT EXIST P4_WORK                ; define P4_WORK: a 256-aligned work area
     ASSERT (P4_WORK & $ff) == 0
@@ -48,10 +61,24 @@ P4_FAST_ANYWHERE equ 0
     ASSERT P4_PARBUF_GROUPS >= 1 && P4_PARBUF_GROUPS <= 128
     ENDIF
 
+    IF P4_REPAIR
+    ASSERT P4_TRACK                     ; repair reads the counts that tracking keeps
+    ASSERT !P4_GUIDED                   ; not combined with guided rewinds yet
+    ASSERT P4_REPAIR_SLOTS >= 1 && P4_REPAIR_SLOTS <= 64
+    ASSERT P4_REPAIR_TRIES >= 1 && P4_REPAIR_TRIES <= 255
+    ENDIF
+
+P4_REPAIR_NOTES equ 16                  ; noted symbols kept for a bad chunk
+P4_REPAIR_REC   equ 4 + 2*P4_REPAIR_NOTES ; bytes a remembered chunk takes
+
     IF P4_GUIDED
 P4_WORK_SIZE equ $800
     ELSE
+    IF P4_REPAIR
+P4_WORK_SIZE equ $a20 + P4_REPAIR_SLOTS*P4_REPAIR_REC
+    ELSE
 P4_WORK_SIZE equ $500
+    ENDIF
     ENDIF
 
     INCLUDE "p4timing.inc"
@@ -59,12 +86,16 @@ P4_WORK_SIZE equ $500
     MODULE p4
 OKT     equ @P4_WORK            ; by chunk index: 1 once it has passed its CRC
 STAGE   equ @P4_WORK+$100       ; 261 bytes: the chunk being read
+RESTARTS equ @P4_WORK+$2f8      ; pilot restarts since the last chunk (2 bytes)
 CENTRES equ @P4_WORK+$2fc       ; 2 x the centre count of each symbol (tracking)
 CRCT    equ @P4_WORK+$300       ; CRC table: high bytes, then low bytes
 POS     equ @P4_WORK+$500       ; guided: tape position of each chunk index
 IDXAT   equ @P4_WORK+$600       ; guided: chunk index at each position
 GSTART  equ @P4_WORK+$700       ; guided: first position of each group
 GEND    equ @P4_WORK+$780       ; guided: position after it
+NEARP   equ @P4_WORK+$500       ; repair: by 2*count, how near a threshold it is
+SYMS    equ @P4_WORK+$600       ; repair: that code for every symbol of the chunk
+RECS    equ @P4_WORK+$a20       ; repair: the bad chunks remembered
 
 HP0     equ @P4T_HP0            ; B's start for a pilot half
 HMIN_B  equ @P4T_HMIN_B         ; shorter than this is no pilot half

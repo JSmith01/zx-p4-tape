@@ -34,6 +34,7 @@ class Options:
     hook: int = 1           # assemble a counting hook
     abort_after: int = 0    # the hook stops the load after this many chunk events
     hook_delay: int = 0     # extra T-states the hook spends on every chunk event (x 26)
+    repair: int = 0         # P4_REPAIR: mend bad chunks from their least certain symbols
 
 
 _built = {}
@@ -43,7 +44,7 @@ def build(opt=Options()):
     if opt in _built:
         return _built[opt]
     lines = [f'P4_WORK equ ${WORK:04x}', f'P4_PROFILE equ {opt.profile}', f'P4_TRACK equ {opt.track}',
-             f'P4_PARITY equ {opt.parity}', f'P4_GUIDED equ {opt.guided}']
+             f'P4_PARITY equ {opt.parity}', f'P4_GUIDED equ {opt.guided}', f'P4_REPAIR equ {opt.repair}']
     if opt.parity:
         lines.append(f'P4_PARBUF equ ${PARBUF:04x}')
     if opt.hook:

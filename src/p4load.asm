@@ -166,17 +166,47 @@ run:
     ld (paused),a
     ld (told),a
     ENDIF
+    IF @P4_REPAIR
+    ld hl,NEARP                 ; no marks yet
+    xor a
+.clear_near:
+    ld (hl),a
+    inc l
+    jr nz,.clear_near
+    ld a,(resuming)
+    or a
+    jr nz,.recs_kept
+    ld (nrecs),a                ; no bad chunks remembered yet
+    ld (repaired),a
+.recs_kept:
+    ENDIF
     xor a
     ld (chunks_seen),a
     ld ix,0                     ; IX: timeouts since the last chunk
-    ld iy,0                     ; IY: pilot restarts since then
+    ld hl,0
+    ld (RESTARTS),hl            ; pilot restarts since then
 
 .next:
+    IF @P4_REPAIR
+    ld h,HIGH NEARP             ; clear the marks of the last calibration
+    ld a,(t1+1)                 ; (find_sync makes new ones)
+    call unmark
+    ld a,(t2+1)
+    call unmark
+    ld a,(t3+1)
+    call unmark
+    ENDIF
     ld hl,STAGE
     exx
     ld bc,261
     exx
+    IF @P4_REPAIR
+    push ix                     ; find_sync uses IX and IY
     call find_sync
+    pop ix
+    ELSE
+    call find_sync
+    ENDIF
     jr nz,.got
     inc ix                      ; nothing read: silence or a broken chunk
     IF EXIST @P4_HOOK
@@ -190,10 +220,11 @@ run:
     ld a,(chunks_seen)
     or a
     jr nz,.budget
-    ld iy,0                     ; before the first chunk, wait for ever
+    ld hl,0                     ; before the first chunk, wait for ever
+    ld (RESTARTS),hl
     jr .next
 .budget:
-    ld a,iyh
+    ld a,(RESTARTS+1)
     cp RESTART_HI
     jr nc,.quiet                ; noise and no chunk for a long while
     push ix
@@ -205,7 +236,8 @@ run:
 .quiet:                         ; the tape has stopped or run out
     IF @P4_GUIDED
     ld ix,0
-    ld iy,0
+    ld hl,0
+    ld (RESTARTS),hl
     ld a,1
     ld (paused),a
     ld a,(hint)
@@ -224,7 +256,8 @@ run:
 
 .got:
     ld ix,0
-    ld iy,0
+    ld hl,0
+    ld (RESTARTS),hl
     ld hl,STAGE+1
     ld c,(hl)
     inc hl
@@ -279,11 +312,11 @@ run:
     djnz .crc
     ld a,(hl)
     cp d
-    jp nz,.next
+    jp nz,.crc_bad
     inc hl
     ld a,(hl)
     cp e
-    jp nz,.next
+    jp nz,.crc_bad
     ld h,HIGH OKT
     ld l,c
     ld a,(hl)
@@ -330,6 +363,14 @@ run:
     jp verify
     ENDIF
 
+.crc_bad:
+    IF @P4_REPAIR
+    call remember
+    ld a,1                      ; this block is playing: quiet now means its end
+    ld (chunks_seen),a
+    ENDIF
+    jp .next
+
 ; A: chunk index (data or $80+group). HL: where its bytes are kept, BC: how
 ; many (256, or what is left of the block for the last data chunk).
 chunk_at:
@@ -371,6 +412,9 @@ hook:
 
 ; The block is in, or the tape is quiet: rebuild what parity can and finish.
 verify:
+    IF @P4_REPAIR
+    call repair_all
+    ENDIF
     IF @P4_PARITY
     ld a,(ngroups)
     or a
@@ -804,6 +848,570 @@ tell:
     ENDIF
     ENDIF
 
+    IF @P4_REPAIR
+; ---------------------------------------------------------------------------
+; Repair. A misread symbol keeps its place (every symbol is one period), so a
+; chunk whose CRC fails may be mended by trying its least certain symbols,
+; those read within 1.5 counts of a threshold, at the value across it. While
+; a chunk is read, SYMS gets a code from NEARP for every symbol (SYMS+1+j for
+; symbol j): 0, or bit 0 set with bit 6 (the other value is the one above)
+; and bit 7 (1.5 counts away rather than 0.5).
+;
+; A record in RECS: index, CRC high, CRC low, n, then n notes of 2 bytes:
+; the symbol number (11 bits) with the code's bits 6 and 7 on top.
+; ---------------------------------------------------------------------------
+
+; A chunk with a good header and a bad CRC, index C, is in STAGE: remember
+; its noted symbols and its CRC, and keep its bytes where they belong.
+; About 25,000 T, within the pilot that follows. Changes everything but IX.
+remember:
+    ld h,HIGH OKT
+    ld l,c
+    ld a,(hl)
+    or a
+    ret nz                      ; held already
+    ld hl,RECS                  ; its record from an earlier pass, if any
+    ld de,P4_REPAIR_REC
+    ld a,(nrecs)
+    or a
+    jr z,.new
+    ld b,a
+.find:
+    ld a,(hl)
+    cp c
+    jr z,.this
+    add hl,de
+    djnz .find
+.new:                           ; HL: just past the records in use
+    ld a,(nrecs)
+    cp P4_REPAIR_SLOTS
+    jr c,.append
+    ld hl,RECS                  ; all in use: take one whose chunk is held now
+    ld b,P4_REPAIR_SLOTS
+.reuse:
+    ld a,(hl)
+    push hl
+    ld h,HIGH OKT
+    ld l,a
+    ld a,(hl)
+    pop hl
+    or a
+    jr nz,.this
+    add hl,de
+    djnz .reuse
+    ret                         ; no room
+.append:
+    inc a
+    ld (nrecs),a
+.this:
+    ld (hl),c
+    inc hl
+    ld a,(STAGE+259)
+    ld (hl),a
+    inc hl
+    ld a,(STAGE+260)
+    ld (hl),a
+    inc hl
+    ld (rp_rec),hl              ; where n goes
+    xor a
+    ld (hl),a
+    inc hl
+    ex de,hl                    ; DE: the next note
+    push bc                     ; C: the index
+    ld hl,SYMS                  ; 131 blocks of 8 codes, most of them all
+    ld c,5                      ; zero: 4 pages of 32 blocks and 3 more
+    ld b,32
+.block:
+    xor a
+    or (hl)
+    inc l
+    or (hl)
+    inc l
+    or (hl)
+    inc l
+    or (hl)
+    inc l
+    or (hl)
+    inc l
+    or (hl)
+    inc l
+    or (hl)
+    inc l
+    or (hl)                     ; (the flag must come from OR, not INC L)
+    jr nz,.look
+    inc l
+.next_block:
+    djnz .block
+    inc h
+    ld b,32
+    dec c
+    jr z,.scanned
+    ld a,c
+    dec a
+    jr nz,.block
+    ld b,3                      ; the last page: 3 blocks (to SYMS+1047)
+    jr .block
+.scanned:
+    pop bc
+    ld a,c                      ; keep the bytes where the chunk belongs
+    call chunk_at
+    ex de,hl
+    ld hl,STAGE+3
+    ldir
+    ret
+.look:                          ; one of these 8 is a note
+    push bc
+    ld a,l
+    sub 7
+    ld l,a
+    ld b,8
+.code:
+    ld a,(hl)
+    or a
+    jr z,.skip
+    push hl
+    push af
+    ld a,(rp_rec)               ; n < P4_REPAIR_NOTES?
+    ld l,a
+    ld a,(rp_rec+1)
+    ld h,a
+    ld a,(hl)
+    cp P4_REPAIR_NOTES
+    jr nc,.full
+    inc (hl)
+    pop af
+    pop hl
+    push hl
+    push af
+    push bc
+    ld bc,-(SYMS+1)             ; symbol number: offset - 1
+    add hl,bc
+    pop bc
+    ld a,h
+    cp HIGH 1044                ; past the last symbol: not a note
+    jr c,.in
+    jr nz,.out
+    ld a,l
+    cp LOW 1044
+    jr nc,.out
+.in:
+    ld a,l
+    ld (de),a
+    inc de
+    pop af
+    and $c0
+    or h
+    ld (de),a
+    inc de
+    pop hl
+    jr .skip
+.out:
+    ld a,(rp_rec)               ; take the count back
+    ld l,a
+    ld a,(rp_rec+1)
+    ld h,a
+    dec (hl)
+.full:
+    pop af
+    pop hl
+.skip:
+    inc l
+    djnz .code
+    pop bc
+    jr .next_block
+
+; H: HIGH NEARP, A: a threshold T. Clear the marks at T-2 .. T+1.
+unmark:
+    add a,a
+    sub 4
+    ld l,a
+    xor a
+    ld (hl),a
+    inc l
+    inc l
+    ld (hl),a
+    inc l
+    inc l
+    ld (hl),a
+    inc l
+    inc l
+    ld (hl),a
+    ret
+
+; At the end: try to mend each remembered chunk that is still missing and
+; that parity cannot rebuild.
+repair_all:
+    ld a,(nrecs)
+    or a
+    ret z
+    ld hl,RECS
+    ld b,a
+.each:
+    push bc
+    push hl
+    call repair_one
+    pop hl
+    ld de,P4_REPAIR_REC
+    add hl,de
+    pop bc
+    djnz .each
+    ret
+
+; HL: a record. Z or nothing to do: left alone; else mended if it can be.
+repair_one:
+    ld (rp_rec),hl
+    ld c,(hl)
+    ld h,HIGH OKT
+    ld l,c
+    ld a,(hl)
+    or a
+    ret nz                      ; held now
+    call needed
+    ret z
+    ld a,c                      ; where its bytes are, and how many
+    call chunk_at
+    ld (rp_home),hl
+    ld (rp_len),bc
+    call candidates
+    ld a,(rp_n)
+    or a
+    ret z
+    ld a,P4_REPAIR_TRIES
+    ld (rp_tries),a
+    xor a                       ; one symbol at a time
+.single:
+    ld (rp_i),a
+    call flip_i
+    call crc_ok
+    jr z,.mended
+    call flip_i
+    ld a,(rp_tries)
+    or a
+    ret z
+    ld a,(rp_i)
+    inc a
+    ld hl,rp_n
+    cp (hl)
+    jr c,.single
+    xor a                       ; then two
+.first:
+    ld (rp_i),a
+    inc a
+    ld hl,rp_n
+    cp (hl)
+    ret nc
+    call flip_i
+    ld a,(rp_i)
+    inc a
+.second:
+    ld (rp_j),a
+    call flip_j
+    call crc_ok
+    jr z,.mended
+    call flip_j
+    ld a,(rp_tries)
+    or a
+    jr z,.undo
+    ld a,(rp_j)
+    inc a
+    ld hl,rp_n
+    cp (hl)
+    jr c,.second
+    call flip_i
+    ld a,(rp_i)
+    inc a
+    jr .first
+.undo:
+    jp flip_i
+.mended:
+    ld hl,(rp_rec)
+    ld a,(hl)                   ; the index
+    ld h,HIGH OKT
+    ld l,a
+    ld (hl),1
+    ld hl,got
+    inc (hl)
+    ld hl,repaired
+    inc (hl)
+    ret
+
+; C: a missing chunk. NZ: parity cannot do without it.
+needed:
+    ld a,(group)
+    or a
+    jr nz,.grouped
+    inc a                       ; NZ: no parity on this tape
+    ret
+.grouped:
+    ld e,a
+    ld a,c
+    and $7f
+    bit 7,c
+    jr nz,.gnum                 ; a parity chunk: A is its group
+    ld b,-1
+.div:
+    inc b
+    sub e
+    jr nc,.div
+    ld a,b
+.gnum:
+    ld d,a                      ; D: the group
+    add a,$80
+    ld h,HIGH OKT
+    ld l,a
+    ld a,(hl)
+    ld (rp_p),a
+    ld a,d                      ; its first data chunk: D * group
+    ld b,a
+    xor a
+    inc b
+    jr .mul_go
+.mul:
+    add a,e
+.mul_go:
+    djnz .mul
+    ld l,a                      ; L: first, E: size, count those missing
+    ld h,HIGH OKT
+    ld b,0
+.count:
+    ld a,(nchunks)
+    cp l
+    jr z,.counted
+    ld a,(hl)
+    or a
+    jr nz,.held
+    inc b
+.held:
+    inc l
+    dec e
+    jr nz,.count
+.counted:
+    ld a,b
+    ld (rp_m),a
+    bit 7,c
+    jr nz,.parity
+    dec a                       ; data: needed unless it is the only one
+    jr nz,.yes                  ; missing and parity is held
+    ld a,(rp_p)
+    or a
+    jr z,.yes
+    xor a
+    ret
+.parity:
+    or a                        ; parity: needed if data is missing
+    ret
+.yes:
+    or 1
+    ret
+
+; From the record's notes, the candidates: the byte each symbol is in and the
+; xor that turns it into the value across its threshold, the nearest (0.5
+; counts) first. Notes in the header or the padding are left out: the header
+; passed its checks, and the padding is zero.
+candidates:
+    xor a
+    ld (rp_n),a
+    ld c,$00                    ; this pass: 0.5 counts away
+    call .pass
+    ld c,$80                    ; then 1.5
+.pass:
+    ld hl,(rp_rec)
+    inc hl
+    inc hl
+    inc hl
+    ld b,(hl)                   ; n
+    inc hl
+    ld a,b
+    or a
+    ret z
+.note:
+    push bc
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    push hl
+    ld a,d
+    and $80
+    cp c
+    jr nz,.next                 ; not this pass
+    ld a,d
+    ld (rp_j),a                 ; keep the flags
+    and 7
+    ld d,a                      ; DE: the symbol number
+    ld a,e
+    and 3
+    xor 3
+    ld b,a                      ; B: 2-bit places above the bottom (3 for bits 7-6)
+    srl d
+    rr e
+    srl d
+    rr e                        ; DE: frame offset
+    push bc
+    call frame_byte             ; HL: where that byte is now; NC: leave it out
+    pop bc
+    jr nc,.next
+    ld a,(hl)
+    push bc
+    inc b
+    jr .down_go
+.down:
+    rrca
+    rrca
+.down_go:
+    djnz .down
+    pop bc
+    and 3
+    ld d,a                      ; D: the symbol as read
+    ld a,(rp_j)
+    bit 6,a
+    ld a,d
+    jr nz,.above
+    or a
+    jr z,.next                  ; nothing below 0
+    dec a
+    jr .other
+.above:
+    cp 3
+    jr z,.next                  ; nothing above 3
+    inc a
+.other:
+    xor d                       ; the bits that change
+    inc b
+    jr .up_go
+.up:
+    rlca
+    rlca
+.up_go:
+    djnz .up
+    ld d,a                      ; D: the xor, in place
+    ld a,(rp_n)
+    cp P4_REPAIR_NOTES
+    jr nc,.next
+    inc a
+    ld (rp_n),a
+    dec a
+    add a,a
+    add a,a
+    ld c,a
+    ld b,0
+    ex de,hl                    ; HL: the xor in H; DE: the byte's address
+    push hl
+    ld hl,rp_cand
+    add hl,bc
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    inc hl
+    pop de
+    ld (hl),d
+.next:
+    pop hl
+    pop bc
+    djnz .note
+    ret
+
+; DE: a frame offset. C and HL: where that byte is now (at home, or the CRC in
+; the record); NC: the header, the padding or past the frame.
+frame_byte:
+    ld hl,-3
+    add hl,de
+    ret nc                      ; the header
+    ld a,h
+    or a
+    jr nz,.crc                  ; 256 or more: the CRC
+    ld a,(rp_len+1)
+    or a
+    jr nz,.home                 ; 256 bytes at home: all of the body
+    ld a,(rp_len)
+    cp l
+    jr z,.out                   ; at or past the length: the padding
+    jr c,.out
+.home:
+    ld de,(rp_home)
+    add hl,de
+    scf
+    ret
+.crc:
+    ld a,l
+    cp 2
+    ret nc                      ; past the frame
+    ld de,(rp_rec)
+    inc de
+    add a,e
+    ld l,a
+    ld a,d
+    adc a,0
+    ld h,a
+    scf
+    ret
+.out:
+    or a
+    ret
+
+; Flip candidate rp_i or rp_j: xor its byte with its mask.
+flip_j:
+    ld a,(rp_j)
+    jr flip
+flip_i:
+    ld a,(rp_i)
+flip:
+    add a,a
+    add a,a
+    ld e,a
+    ld d,0
+    ld hl,rp_cand
+    add hl,de
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld a,(de)
+    xor (hl)
+    ld (de),a
+    ret
+
+; Z: the CRC of block id, index, the bytes at home and the zero padding is the
+; one in the record. Counts a try. About 23,000 T.
+crc_ok:
+    ld hl,rp_tries
+    dec (hl)
+    ld de,$ffff
+    ld a,(blk_id)
+    call crc_update
+    ld hl,(rp_rec)
+    ld a,(hl)
+    call crc_update
+    ld hl,(rp_home)
+    ld bc,(rp_len)
+.body:
+    ld a,(hl)
+    call crc_update
+    inc hl
+    dec bc
+    ld a,b
+    or c
+    jr nz,.body
+    ld a,(rp_len)               ; zeros up to 256 bytes
+    neg
+    jr z,.padded
+    ld b,a
+.pad:
+    xor a
+    call crc_update
+    djnz .pad
+.padded:
+    ld hl,(rp_rec)
+    inc hl
+    ld a,(hl)
+    cp d
+    ret nz
+    inc hl
+    ld a,(hl)
+    cp e
+    ret
+    ENDIF
+
 ; CRC-16/CCITT-FALSE: DE = crc, A = byte. Keeps BC, HL.
 crc_update:
     xor d
@@ -850,6 +1458,9 @@ crc_table:
 got:        db 0                ; chunks held, data and parity
 total:      db 0                ; chunks on the tape for this block
 fixed:      db 0                ; chunks rebuilt from parity
+    IF @P4_REPAIR
+repaired:   db 0                ; chunks mended from their least certain symbols
+    ENDIF
 status:     db 0                ; the last result
 seen_id:    db 0                ; block id and index of the last chunk heard,
 seen_index: db 0                ; whichever block it belonged to
@@ -877,6 +1488,19 @@ gend:       db 0
 gpos:       db 0
 nbad:       db 0
 badidx:     db 0
+    IF @P4_REPAIR
+nrecs:      db 0                ; bad chunks remembered in RECS
+rp_rec:     dw 0                ; the record being tried
+rp_len:     dw 0                ; its bytes at home
+rp_home:    dw 0                ; and where they are
+rp_n:       db 0                ; candidates
+rp_tries:   db 0                ; CRC checks left
+rp_i:       db 0
+rp_j:       db 0
+rp_m:       db 0                ; missing data chunks in the group
+rp_p:       db 0                ; its parity chunk is held
+rp_cand:    ds 4*P4_REPAIR_NOTES ; address and xor mask of each candidate
+    ENDIF
     IF @P4_GUIDED
 npos:       db 0
 ngt:        db 0

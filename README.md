@@ -48,7 +48,7 @@ python3 tools/p4tape.py game.tzx --basic game:loader.bas:10 --code game:32768:ma
 python3 tools/p4tape.py game.wav ...    # the same tape, for a real cassette
 ```
 
-The default build is 1,138 bytes: 436 of them time the edges, and the rest can go anywhere in RAM. It works on the 48K, 128K, +2, +2A, +3 and Pentagon. Tracking, parity and guided rewinds can each be turned off or on. Programs that don't use sjasmplus can link the binaries that `tools/p4build.py` builds.
+The default build is 1,153 bytes: 441 of them time the edges, and the rest can go anywhere in RAM. It works on the 48K, 128K, +2, +2A, +3 and Pentagon. Tracking, parity and guided rewinds can each be turned off or on. An optional repair mode mends chunks that fail their CRC from their least certain symbols, which helps most against edge jitter (see [docs/integration.md](docs/integration.md#repair)). Programs that don't use sjasmplus can link the binaries that `tools/p4build.py` builds.
 
 ## Repository
 
