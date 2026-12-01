@@ -21,6 +21,7 @@ so the NRZ numbers have a baseline from the same model.
 
     python3 sim/linecode.py [--seeds N] [--deck-seeds N] [--json FILE]
     python3 sim/linecode.py --residue
+    python3 sim/linecode.py --groups
 """
 
 import argparse
@@ -162,11 +163,29 @@ def runs_nrzi(bits):
     return out
 
 
+# Markers (kind 'nrzm'): the frame is cut into groups of `group` bytes.
+# Each group is its 4B5B bits and a closing 1, so it is exactly
+# 10 * bytes + 1 cells and ends on an edge. Between groups comes a marker:
+#   'long'  one gap of 5 cells, which 4B5B data never makes (its longest is 4);
+#   'jk'    the rest of FDDI's J K delimiter (11000 10001, its first 1 being
+#           the closing one): gaps of 1, 4 and 4 cells. Data never makes two
+#           4-cell gaps in a row, and no gap is longer than the data's own.
+MARKERS = {'long': [5], 'jk': [1, 4, 4]}
+
+
+def mark_groups(group, n=FRAME_BYTES):
+    return [group] * (n // group) + ([n % group] if n % group else [])
+
+
 class Format:
-    def __init__(self, name, kind, cell, code=None):
+    def __init__(self, name, kind, cell, code=None, mark=None, group=None):
         self.name, self.kind, self.cell, self.code = name, kind, cell, code
+        self.mark, self.group = mark, group
         self.pilot_half = 4 * (570 if kind == 'p4' else cell)
         self.max_run = {'4b5b': 4, '8b10b': 5}.get(code)
+        if mark:
+            self.mark_cells = sum(MARKERS[mark])
+            self.span = 10 * group + 1 + self.mark_cells    # cells, group start to group start
 
     def chunk_halves(self, frame):
         if self.kind == 'p4':
@@ -174,6 +193,15 @@ class Format:
             for b in frame:
                 out += p4format.byte_pulses(b, p4format.DEFAULT_PROFILE)
             return out
+        if self.kind == 'nrzm':
+            runs, at = [], 0
+            sizes = mark_groups(self.group, len(frame))
+            for k, size in enumerate(sizes):
+                runs += runs_nrzi(bits_4b5b(frame[at:at + size]) + '1')
+                at += size
+                if k < len(sizes) - 1:
+                    runs += MARKERS[self.mark]
+            return [self.cell, self.cell] + [r * self.cell for r in runs]
         if self.code == '4b5b':
             runs = runs_nrzi(bits_4b5b(frame))
         else:
@@ -199,6 +227,9 @@ FORMATS = [
     Format('4B5B NRZI c798', 'nrz', 798, '4b5b'),
     Format('8b10b NRZ c570', 'nrz', 570, '8b10b'),
     Format('8b10b NRZ c798', 'nrz', 798, '8b10b'),
+    Format('4B5B, 5-cell marker /4 bytes, c570', 'nrzm', 570, '4b5b', 'long', 4),
+    Format('4B5B, J K marker /4 bytes, c570', 'nrzm', 570, '4b5b', 'jk', 4),
+    Format('4B5B, J K marker /8 bytes, c570', 'nrzm', 570, '4b5b', 'jk', 8),
 ]
 
 # ------------------------------------------------------------ the reader
@@ -342,25 +373,164 @@ def read_nrz(ed, fmt, p, bias, mode):
     return unbits_8b10b(s[1:need + 1])
 
 
+def read_nrzm(ed, fmt, p, bias, mode, log=None):
+    """4B5B with markers. Returns (frame, flagged group numbers) or None.
+
+    mode 'resync': the markers only put the reader back in step; cell from
+        the pilot, bias by level, tracked bias (the best plain reader).
+    mode 'fix': also, each group is timed between its markers and its gaps
+        are rounded with that cell (the group's length is known), and when
+        the cells add up to one too many or too few, the gap whose reading
+        was nearest the other side is moved by one.
+    mode 'fix+track': 'fix' with the bias tracked as well."""
+    c = p / 4
+    sizes = mark_groups(fmt.group)
+    # long enough to ride through a dropout and pick up the next marker
+    timeout = 2 * fmt.span * c
+    track = mode in ('resync', 'fix+track')
+    fix = mode != 'resync'
+    off = [0.0, 0.0]
+    out, flagged = bytearray(), []
+    t0 = ed.t
+    gi = 0
+    pattern = MARKERS[fmt.mark]
+
+    def gap():
+        nonlocal t0
+        r = ed.next(timeout)
+        if r is None:
+            return None
+        t, lvl = r
+        m = t - t0 - bias[lvl] - (off[lvl] / 8 if track else 0)
+        t0 = t
+        if track:                       # decision-directed, after every gap, as P4 does
+            off[lvl] += m - max(1, int(m / c + 0.5)) * c
+        return m, lvl
+
+    def shaped(ms):
+        """The marker by its shape alone (used when the count went wrong)."""
+        if fmt.mark == 'long':
+            return ms[-1][0] >= 4.5 * c
+        return (len(ms) >= 3 and ms[-1][0] >= 3.5 * c and ms[-2][0] >= 3.5 * c
+                and ms[-3][0] < 1.5 * c)
+
+    while gi < len(sizes):
+        last = gi == len(sizes) - 1
+        target = 10 * sizes[gi] + 1
+        ms, marker, ahead = [], None, []
+        lost = False
+        while True:
+            g = ahead.pop(0) if ahead else gap()
+            if g is None:
+                lost = True
+                break
+            ms.append(g)
+            cells = sum(max(1, int(x / c + 0.5)) for x, _ in ms)
+            if last:
+                if cells >= target:
+                    break
+                continue
+            k = len(pattern)
+            if shaped(ms) and sum(x for x, _ in ms[:-k]) >= 0.75 * target * c:
+                marker = sum(x for x, _ in ms[-k:])
+                del ms[-k:]
+                break
+            if cells == target and not ahead:
+                # the marker is due now: accept it by position, loosely
+                nxt = [gap() for _ in pattern]
+                if None in nxt:
+                    lost = True
+                    break
+                if all(abs(x / c - e) < 1.5 for (x, _), e in zip(nxt, pattern)):
+                    marker = sum(x for x, _ in nxt)
+                    break
+                ahead = nxt
+            if len(ms) > 4 * target:
+                break
+        if lost:
+            if not out and not ms:
+                return None
+            # signal gone: what is left of the frame is lost
+            while len(out) < FRAME_BYTES:
+                flagged.append(gi)
+                out += bytes(sizes[gi])
+                gi += 1
+            return bytes(out), flagged
+        span = sum(x for x, _ in ms) + (marker or 0)
+        k = max(1, int(span / (fmt.span * c) + 0.5)) if marker is not None else 1
+        if k > 1:                       # a marker was missed: lose the groups it spans
+            if log is not None:
+                log.append((gi, 'missed', k))
+            for _ in range(min(k, len(sizes) - gi)):
+                flagged.append(gi)
+                out += bytes(sizes[gi])
+                gi += 1
+            continue
+        cg = span / fmt.span if (fix and marker is not None) else c
+        ns = [max(1, int(x / cg + 0.5)) for x, _ in ms]
+        if fix and marker is not None:
+            c += (cg - c) / 2           # follow speed from group to group
+        d = sum(ns) - target
+        if log is not None:
+            log.append((gi, d, list(ns)))
+        if fix and d in (1, -1):
+            cand = [j for j in range(len(ns)) if 1 <= ns[j] - d <= 4]
+            if cand:
+                j = min(cand, key=lambda j: abs(ms[j][0] / cg - (ns[j] - 0.5 * d)))
+                ns[j] -= d
+        if log is not None and d:
+            log[-1] = log[-1] + (list(ns),)
+        bits = ''.join('0' * (n - 1) + '1' for n in ns)
+        data = None
+        if len(bits) == target and max(ns) <= 4:
+            data = unbits_4b5b(bits[:-1])
+        if data is None:
+            flagged.append(gi)
+            data = bytes(sizes[gi])
+        out += data
+        gi += 1
+    return bytes(out), flagged
+
+
 DECODERS = {
     'p4': [('untracked', False), ('tracked', True)],
     'nrz': [('pilot cell', 0), ('+ bias by level', 1), ('+ tracked bias', 2)],
+    'nrzm': [('markers resync', 'resync'), ('+ group clock, length fix', 'fix'),
+             ('+ tracked bias', 'fix+track')],
 }
 
+ERASE_GROUPS = 2                    # flagged groups an erasure code is assumed to refill
 
-def load(signal, fmt, mode, layout):
-    """Good chunk indexes from one pass over the tape."""
+
+def load(signal, fmt, mode, layout, truth=None):
+    """Good chunk indexes from one pass over the tape, and (with `truth`,
+    the frames on tape by index) those an erasure code for ERASE_GROUPS
+    flagged groups would also save: every byte outside the flagged groups
+    right. That second set is an oracle: no such code is on the tape."""
     db = 0.42 * (570 if fmt.kind == 'p4' else fmt.cell)
     ed = Edges(signal, db)
-    good = set()
+    good, saved = set(), set()
     while True:
         r = find_pilot(ed, fmt)
         if r is None:
-            return good
+            return good, good | saved
         p, bias, _ = r
-        frame = read_p4(ed, p, mode) if fmt.kind == 'p4' else read_nrz(ed, fmt, p, bias, mode)
+        flagged = []
+        if fmt.kind == 'p4':
+            frame = read_p4(ed, p, mode)
+        elif fmt.kind == 'nrz':
+            frame = read_nrz(ed, fmt, p, bias, mode)
+        else:
+            r = read_nrzm(ed, fmt, p, bias, mode)
+            frame, flagged = r if r else (None, [])
         if frame is None or len(frame) != FRAME_BYTES:
             continue
+        if truth and 0 < len(flagged) <= ERASE_GROUPS:
+            bad = {g * fmt.group + i for g in flagged for i in range(fmt.group)}
+            for idx, want in truth.items():
+                if all(frame[i] == want[i] for i in range(FRAME_BYTES) if i not in bad):
+                    saved.add(idx)
+                    break
         idx = frame[1]
         if (frame[0] == BLOCK_ID and frame[2] == idx ^ 0xff and idx in layout
                 and p4format.crc16(frame[:2] + frame[3:259]) == int.from_bytes(frame[259:], 'big')):
@@ -394,11 +564,15 @@ def trial(job):
     n = p4format.chunk_count(LENGTH)
     s1 = channel.play(pulses, deck, seed=seed)
     s2 = channel.play(pulses, deck, seed=seed + 50_000)
+    truth = {i: p4format.frame(BLOCK_ID, i, body) for i, body in p4format.chunks(payload, GROUP)}
     out = []
     for name, mode in DECODERS[fmt.kind]:
-        g1 = load(s1, fmt, mode, layout)
-        g2 = g1 | load(s2, fmt, mode, layout)
-        out.append((fmt.name, name, label, len(g1), len(layout), whole(g1, n), whole(g2, n)))
+        g1, e1 = load(s1, fmt, mode, layout, truth)
+        g2, e2 = load(s2, fmt, mode, layout, truth)
+        out.append((fmt.name, name, label, len(g1), len(layout), whole(g1, n), whole(g1 | g2, n)))
+        if fmt.kind == 'nrzm' and mode == 'fix+track':
+            out.append((fmt.name, f'+ erasure code, {ERASE_GROUPS} groups (oracle)', label,
+                        len(e1), len(layout), whole(e1, n), whole(e1 | e2, n)))
     return out
 
 
@@ -415,12 +589,18 @@ def self_test():
     b4 = bits_4b5b(data)
     assert unbits_4b5b(b4) == data
     assert max(runs_nrzi(b4)) <= 4
+    # every pair of code words: data never makes two 4-cell gaps in a row
+    for a in FOUR_B5B:
+        for b in FOUR_B5B:
+            for c_ in FOUR_B5B:
+                runs = runs_nrzi('1' + a + b + c_ + '1')
+                assert all(not (x == 4 and y == 4) for x, y in zip(runs, runs[1:])), (a, b, c_)
     layout = set(p4format.layout(LENGTH, GROUP))
     payload = rng.randbytes(LENGTH)
     for fmt in FORMATS:
         for name, mode in DECODERS[fmt.kind]:
             for clock in (channel.CLOCK_48, channel.CLOCK_128):
-                good = load(channel.ideal(fmt.pulses(payload), clock), fmt, mode, layout)
+                good, _ = load(channel.ideal(fmt.pulses(payload), clock), fmt, mode, layout)
                 assert good == layout, (fmt.name, name, clock, sorted(layout - good))
 
 
@@ -478,16 +658,84 @@ def residue():
                   f'{margin:.0f} | {worst / margin:.2f} |')
 
 
+def groups(deck=DECKS['bad'], seeds=6):
+    """What becomes of each marker group on a deck, judged against the
+    tape: the reader's own count (one cell off is what the length fix can
+    mend) and the truth (a lost or extra edge, a wrong group that adds up)."""
+    from collections import Counter
+    print('| format | groups | clean | one cell off | of them mended | 2+ cells off | lost or extra edge | '
+          'wrong but adds up | lost to a missed marker | lost with the signal |')
+    print('|---|---|---|---|---|---|---|---|---|---|')
+    for fmt in FORMATS:
+        if fmt.kind != 'nrzm':
+            continue
+        cnt = Counter()
+        sizes = mark_groups(fmt.group)
+        for seed in range(seeds):
+            payload = random.Random(seed).randbytes(LENGTH)
+            roles = []
+            pulses = fmt.pulses(payload, roles)
+            chunks = p4format.chunks(payload, GROUP)
+            scale = deck.clock / p4format.CLOCK / (1 + deck.speed)
+            starts, acc = [], 0.3 * deck.clock      # channel.play's lead
+            for i, q in enumerate(pulses):
+                acc += q * scale
+                if roles[i] == 's' and roles[i + 1] == 'd':
+                    starts.append(acc)
+            ed = Edges(channel.play(pulses, deck, seed=seed), 0.42 * fmt.cell)
+            while True:
+                r = find_pilot(ed, fmt)
+                if r is None:
+                    break
+                k = min(range(len(starts)), key=lambda k: abs(starts[k] - ed.t))
+                if abs(starts[k] - ed.t) > 20000:
+                    continue                        # a sync found inside data
+                want = p4format.frame(BLOCK_ID, *chunks[k])
+                true, at = [], 0
+                for size in sizes:
+                    true.append(runs_nrzi(bits_4b5b(want[at:at + size]) + '1'))
+                    at += size
+                log = []
+                read_nrzm(ed, fmt, r[0], r[1], 'fix+track', log)
+                cnt['groups'] += len(sizes)
+                seen = 0
+                for gi, d, ns, *fixed in log:
+                    if d == 'missed':
+                        cnt['missed'] += ns
+                        seen += ns
+                        continue
+                    seen += 1
+                    if len(ns) != len(true[gi]):
+                        cnt['edges'] += 1
+                    elif d:
+                        cnt['one' if abs(d) == 1 else 'two'] += 1
+                        if abs(d) == 1 and fixed and fixed[0] == true[gi]:
+                            cnt['mended'] += 1
+                    elif ns != true[gi]:
+                        cnt['adds'] += 1
+                    else:
+                        cnt['clean'] += 1
+                cnt['signal'] += len(sizes) - seen
+        n = cnt['groups']
+        cols = ['clean', 'one', 'mended', 'two', 'edges', 'adds', 'missed', 'signal']
+        print(f'| {fmt.name} | {n} | ' + ' | '.join(f'{cnt[k]} ({100 * cnt[k] / n:.1f}%)'
+                                                    for k in cols) + ' |')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--seeds', type=int, default=6)
     ap.add_argument('--deck-seeds', type=int, default=24)
     ap.add_argument('--json')
     ap.add_argument('--residue', action='store_true', help='only the deterministic timing error')
+    ap.add_argument('--groups', action='store_true', help='what becomes of marker groups on the bad deck')
     a = ap.parse_args()
     self_test()
     if a.residue:
         residue()
+        return
+    if a.groups:
+        groups()
         return
     payload = random.Random(0).randbytes(LENGTH)
     print('| format | 2 KB block with 8+1, tape s | raw T a bit | shortest half, T |')
