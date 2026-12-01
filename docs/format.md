@@ -515,6 +515,11 @@ cost `2h` a bit (1140 T, 237 s against 209 s) and still suffer offset on their l
 intervals: a peak detector and PLL job. Their one advantage, damage that stays local after a dropout,
 matters only to a code that corrects errors inside a chunk.
 
+A later model experiment, [experiments/nrz-line-codes.md](experiments/nrz-line-codes.md), measured
+4B5B (NRZI) and 8b/10b (NRZ) on the same decks. Single-interval timing error on the bad deck is 53 to
+65 T rms after removing a bias for each level, from droop inside long runs. The best of them loads
+the bad deck 9/24 against P4's 21/24.
+
 ### 4.4 Eight period lengths
 
 Three bits for `2h + k*D`, k = 0..7: `(2h + 3.5*D)/3` a bit, 1045 T at h = D = 570 against P4's 998 T. They

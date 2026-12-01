@@ -1,0 +1,271 @@
+# Experiment: NRZ line codes (4B5B, 8b/10b) against P4
+
+Status: model only, 1 December 2026. Branch `experiment/nrz-4b5b`. Script: `sim/linecode.py`.
+
+## The question
+
+A reader suggested that a run-length-limited NRZ code, as in 100BASE-X (4B5B), could carry more bits
+than P4's four period lengths in the same tape bandwidth. On paper it does. Both codes below spend 1.25
+cells a bit, and their shortest pulse is one cell `c`:
+
+| format | 2 KB block with 8+1, tape s | raw T a bit | shortest half, T | decision margin, T |
+|---|---|---|---|---|
+| P4 570 | 6.91 | 988 | 570 | 285, on a full period |
+| 4B5B NRZI, c = 570 | 5.39 | 713 | 570 | 285, on a half |
+| 8b/10b NRZ, c = 570 | 5.39 | 713 | 570 | 285, on a half |
+| 4B5B NRZI, c = 798 | 7.55 | 998 | 798 | 399, on a half |
+| 8b/10b NRZ, c = 798 | 7.55 | 998 | 798 | 399, on a half |
+
+At c = 570 the treble demand is P4's, and a block takes 22% less tape. At c = 798 the raw rate is
+P4's, and pulses and margin are 40% wider. (The c = 798 block is slower than P4 on tape only because
+its pilot half is 4c.)
+
+Section 4.3 of `format.md` dropped this family on an estimate: a code read one edge-to-edge interval at
+a time loses P4's cancellation of comparator offset, and AC coupling moves the baseline by about 64 T rms
+per interval. This experiment measures it.
+
+## Method
+
+- **Same decks, same faults.** Every format is played through `sim/channel.py`: the good, worn and bad
+  decks and the fault points of `sim/sweep.py`, plus a few that should hurt NRZ in particular (offset
+  0.5, hum 0.3, AC coupling at 300 and 800 Hz, jitter 15 us, treble cut at 2 kHz). The tape is a 2 KB block
+  with 8+1 parity and P4's chunks, frame and CRC. Only the line code changes.
+- **A Python model of the loader, not Z80 code.** It samples with a 38 T loop and debounces for 0.42 of
+  the shortest half after every edge. It locks on 16 pilot halves, calibrates on the next 64, and syncs
+  on two short halves, as `p4fast.asm` does. P4 is read on full periods, with or without its wow
+  tracking. The NRZ codes are read one half at a time, rounding to a whole number of cells, with three
+  readers:
+  - *pilot cell*: the cell length from the pilot, nothing else;
+  - *+ bias by level*: also the mean difference between high and low pilot halves, removed from every
+    half of that level (this removes the static comparator offset);
+  - *+ tracked bias*: that bias then follows the data, decision-directed, with the gain P4's wow
+    tracking uses (1/8).
+- **The P4 model is checked against the Z80.** On every row that `sim/sweep.py` also runs (section 5.9),
+  the model's tracked P4 matches the Z80 loader exactly: speed ±30% 6/6, wow 8% 6/6, jitter 10 us 6/6 and
+  20 us 0/6, treble cut at 1.5 kHz 6/6, azimuth 250 us 6/6, offset 0.9 6/6, hiss 14 dB 6/6,
+  dropouts 10/s 5/6 (6), good deck 24/24, worn 24/24, bad 21/24 (24). Untracked at wow 8% it gives 0/6,
+  as in section 5.2. So the model is a fair stand-in for the loader, and the NRZ rows are measured the
+  same way.
+
+## Results
+
+Right loads of a 2 KB block, first pass, and in brackets after a second pass that keeps the good
+chunks. Each format uses its best reader: tracked for P4, *+ tracked bias* for NRZ.
+
+| fault | P4 570 | 4B5B c570 | 8b/10b c570 | 4B5B c798 | 8b/10b c798 |
+|---|---|---|---|---|---|
+| tape for 2 KB, s | 6.91 | 5.39 | 5.39 | 7.55 | 7.55 |
+| worn deck | 24/24 | 23/24 (24) | 24/24 | 24/24 | 24/24 |
+| **bad deck** | **21/24 (24)** | **3/24 (16)** | **9/24 (20)** | **1/24 (5)** | **2/24 (11)** |
+| treble cut 1.5 kHz | 6/6 | 0/6 | 6/6 | 6/6 | 6/6 |
+| comparator offset 0.9 | 6/6 | 0/6 | 3/6 (5) | 0/6 | 0/6 |
+| AC coupling at 800 Hz | 6/6 | 6/6 | 4/6 | 0/6 | 0/6 |
+| jitter 15 us rms | 1/6 (6) | 0/6 (3) | 1/6 (4) | 6/6 | 6/6 |
+| jitter 20 us rms | 0/6 | 0/6 | 0/6 | 2/6 (5) | 2/6 (6) |
+| wow 8% | 6/6 | 6/6 | 6/6 | 0/6 (6) | 6/6 |
+| dropouts 10/s | 5/6 (6) | 4/6 (6) | 5/6 (6) | 2/6 (5) | 6/6 |
+| hiss 14 dB | 6/6 | 6/6 | 6/6 | 4/6 (6) | 6/6 |
+
+Every format loads every block at the other points: speed ±30%, jitter 10 us, a 2 kHz treble cut,
+azimuth 250 us, offset 0.5, hum 0.3, and AC coupling at 300 Hz. The good deck loads 24/24 in all of
+them. Without a bias for each level, every NRZ code fails the bad deck 0/24. The full tables are at the
+end.
+
+### Where the timing error comes from
+
+`python3 sim/linecode.py --residue` turns off the random faults (hiss, jitter, dropouts, wow, flutter,
+hum). What is left is the low-pass, azimuth, AC coupling and comparator offset. It times every decision
+against its nominal length:
+
+| deck | format | bias by level, T | pilot predicts, T | residue rms, T | worst, T | margin, T | worst / margin |
+|---|---|---|---|---|---|---|---|
+| worn | P4 570 | - | - | 1 | 4 | 285 | 0.01 |
+| worn | 4B5B NRZI c570 | +55 / -55 | +56 / -56 | 23 | 74 | 285 | 0.26 |
+| worn | 4B5B NRZI c798 | +55 / -55 | +56 / -56 | 27 | 87 | 399 | 0.22 |
+| worn | 8b10b NRZ c570 | +55 / -55 | +56 / -56 | 15 | 55 | 285 | 0.19 |
+| worn | 8b10b NRZ c798 | +56 / -56 | +56 / -56 | 20 | 73 | 399 | 0.18 |
+| bad | P4 570 | - | - | 14 | 30 | 285 | 0.10 |
+| bad | 4B5B NRZI c570 | +162 / -162 | +171 / -171 | 65 | 202 | 285 | 0.71 |
+| bad | 4B5B NRZI c798 | +165 / -165 | +180 / -180 | 73 | 236 | 399 | 0.59 |
+| bad | 8b10b NRZ c570 | +163 / -163 | +171 / -171 | 53 | 189 | 285 | 0.66 |
+| bad | 8b10b NRZ c798 | +166 / -166 | +180 / -180 | 63 | 227 | 399 | 0.57 |
+
+- **The comparator offset is the large term, and the pilot measures it.** It shifts every NRZ half by
+  ±55 T on the worn deck and ±165 T on the bad. The pilot predicts it to within 15 T, so the *bias by
+  level* reader removes it. With *pilot cell* alone, the bad deck is 0/24.
+- **What remains is droop inside long runs.** On the bad deck, removing the AC coupling cuts the NRZ
+  residue to 4 to 11 T rms. Removing the treble loss and azimuth cuts it to 6 to 8 T. With both present it
+  is 47 to 64 T rms even at zero comparator offset. The high-pass sags the level during a run of 3 to 5
+  cells. The low-pass leaves slow edges, so the sag moves the crossing by up to 200 T. That error
+  depends on the data, so a bias measured on the pilot cannot predict it.
+- **DC balance helps a little, not enough.** 8b/10b keeps the running disparity within ±2, and on the
+  bad deck it loads 9/24 against 4B5B's 3/24. But the harm is inside one run, not in the long-term
+  average, and 8b/10b allows runs of 5.
+- **Wider cells make it worse, not better.** At c = 798 the runs are longer, so they sag further. The
+  worst error grows from about 190 T to about 230 T. The margin grows from 285 T to 399 T, but the bad
+  deck still fails, and AC coupling at 800 Hz fails 0/6.
+- **P4 cancels droop by construction.** Its two halves are equal, so the sag that delays one edge
+  advances the next (section 3.1). The residue is 14 T rms and 30 T at worst on the bad deck, a tenth
+  of its margin. Section 4.3's estimate of 64 T rms for single intervals was close: this run measures 53
+  to 65.
+
+## Conclusions
+
+1. **On a cassette, the reader's limit is not bandwidth.** It is how much of the margin AC coupling and
+   offset eat on single intervals. At the same treble demand, the NRZ codes are 22% faster on tape. They
+   load a good or worn deck like P4. On the bad deck the best of them loads 9/24 against P4's 21/24, and
+   20/24 against 24/24 after a second pass.
+2. **He is right on one count: jitter.** At the same raw rate, NRZ at c = 798 has a 399 T margin
+   against P4's 285 T. It loads at 15 us of jitter (6/6 against P4's 1/6 tracked, 4/6 untracked) and sometimes at 20 us (2/6 against
+   0/6). That is P4's known weak spot (section 6), seen from the other side. If real decks turn out to
+   be jitter-limited rather than treble- and AC-limited, this comparison changes. Only a measurement on
+   real decks can settle that.
+3. **If NRZ is tried again, choose 8b/10b over 4B5B** (DC-balanced, 9/24 against 3/24 on the bad deck),
+   with a pilot-measured bias for each level. It would then need a way to cancel the droop that depends
+   on the data, for example a correction indexed by the previous run lengths (decision feedback).
+   That correction would have to be learned for each tape, because it depends on the deck's filters. It
+   would also have to fit in about 240 T after every edge, which nobody has tried on the Z80.
+4. **For P4 nothing changes.** The experiment supports section 4.3 with measurements in place of the
+   estimate.
+
+## What this does not cover
+
+- No Z80 code. Reading NRZ needs a decision and up to five bits of output after every edge, and a table
+  lookup every 5 or 10 bits, all inside the debounce (about 240 T at c = 570). This was not checked.
+- The reader models are simple. A better NRZ reader (decision feedback, a PLL, or adaptive thresholds)
+  could do better. This is a fair first test, not the last word.
+- Only the decks in `sim/channel.py`, as everywhere in this repository. None of this has run on a real
+  cassette.
+
+## Reproducing
+
+```sh
+python3 sim/linecode.py --json build/linecode/results.json   # about 2 minutes on 10 cores
+python3 sim/linecode.py --residue
+```
+
+## Full results
+
+Each cell: right loads first pass, (after a second pass), and the share of chunks lost on the first
+pass.
+
+### P4 570
+
+| fault | untracked | tracked |
+|---|---|---|
+| speed=0.3 | 6/6, 0% | 6/6, 0% |
+| speed=-0.3 | 6/6, 0% | 6/6, 0% |
+| wow=0.08 | 0/6, 57% | 6/6, 0% |
+| jitter_us=10 | 6/6, 0% | 6/6, 0% |
+| jitter_us=15 | 4/6 (6), 9% | 1/6 (6), 24% |
+| jitter_us=20 | 0/6, 98% | 0/6, 100% |
+| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% |
+| lowpass_hz=1500 | 6/6, 0% | 6/6, 0% |
+| azimuth_us=250 | 6/6, 0% | 6/6, 0% |
+| offset=0.5 | 6/6, 0% | 6/6, 0% |
+| offset=0.9 | 6/6, 0% | 6/6, 0% |
+| hum=0.3 | 6/6, 0% | 6/6, 0% |
+| highpass_hz=300 | 6/6, 0% | 6/6, 0% |
+| highpass_hz=800 | 6/6, 0% | 6/6, 0% |
+| snr_db=14 | 6/6, 2% | 6/6, 2% |
+| dropouts_per_s=10 | 5/6 (6), 7% | 5/6 (6), 7% |
+| deck=good | 24/24, 0% | 24/24, 0% |
+| deck=worn | 24/24, 1% | 24/24, 1% |
+| deck=bad | 21/24 (24), 8% | 21/24 (24), 8% |
+
+### 4B5B NRZI c570
+
+| fault | pilot cell | + bias by level | + tracked bias |
+|---|---|---|---|
+| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| wow=0.08 | 0/6 (2), 37% | 0/6 (2), 33% | 6/6, 2% |
+| jitter_us=10 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=15 | 2/6 (4), 30% | 1/6 (5), 35% | 0/6 (3), 48% |
+| jitter_us=20 | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| lowpass_hz=1500 | 0/6, 100% | 0/6, 100% | 0/6, 69% |
+| azimuth_us=250 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.9 | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=800 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| snr_db=14 | 6/6, 6% | 6/6, 6% | 6/6, 6% |
+| dropouts_per_s=10 | 4/6 (6), 15% | 4/6 (6), 15% | 4/6 (6), 15% |
+| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% |
+| deck=worn | 22/24 (24), 3% | 23/24 (24), 1% | 23/24 (24), 1% |
+| deck=bad | 0/24, 100% | 2/24 (8), 37% | 3/24 (16), 33% |
+
+### 4B5B NRZI c798
+
+| fault | pilot cell | + bias by level | + tracked bias |
+|---|---|---|---|
+| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| wow=0.08 | 0/6, 56% | 0/6, 57% | 0/6 (6), 22% |
+| jitter_us=10 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=15 | 6/6, 2% | 6/6, 0% | 6/6, 2% |
+| jitter_us=20 | 3/6 (5), 19% | 4/6 (6), 15% | 2/6 (5), 24% |
+| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| lowpass_hz=1500 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| azimuth_us=250 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.9 | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=800 | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| snr_db=14 | 4/6 (6), 9% | 4/6 (6), 9% | 4/6 (6), 9% |
+| dropouts_per_s=10 | 2/6 (5), 20% | 2/6 (5), 20% | 2/6 (5), 20% |
+| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% |
+| deck=worn | 24/24, 4% | 24/24, 4% | 24/24, 3% |
+| deck=bad | 0/24, 100% | 0/24 (5), 55% | 1/24 (5), 55% |
+
+### 8b10b NRZ c570
+
+| fault | pilot cell | + bias by level | + tracked bias |
+|---|---|---|---|
+| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| wow=0.08 | 0/6 (2), 37% | 0/6 (2), 35% | 6/6, 4% |
+| jitter_us=10 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=15 | 3/6 (5), 26% | 2/6 (4), 28% | 1/6 (4), 39% |
+| jitter_us=20 | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| lowpass_hz=1500 | 0/6, 91% | 5/6 (6), 9% | 6/6, 6% |
+| azimuth_us=250 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.9 | 0/6, 80% | 3/6 (5), 20% | 3/6 (5), 20% |
+| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=800 | 4/6, 17% | 4/6, 17% | 4/6, 17% |
+| snr_db=14 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| dropouts_per_s=10 | 5/6 (6), 4% | 5/6 (6), 4% | 5/6 (6), 4% |
+| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% |
+| deck=worn | 24/24, 0% | 24/24, 0% | 24/24, 0% |
+| deck=bad | 0/24, 100% | 10/24 (22), 21% | 9/24 (20), 23% |
+
+### 8b10b NRZ c798
+
+| fault | pilot cell | + bias by level | + tracked bias |
+|---|---|---|---|
+| speed=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| speed=-0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| wow=0.08 | 0/6, 56% | 0/6, 56% | 6/6, 7% |
+| jitter_us=10 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| jitter_us=15 | 6/6, 2% | 6/6, 2% | 6/6, 0% |
+| jitter_us=20 | 3/6 (6), 19% | 3/6 (6), 22% | 2/6 (6), 22% |
+| lowpass_hz=2000 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| lowpass_hz=1500 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| azimuth_us=250 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.5 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| offset=0.9 | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| hum=0.3 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=300 | 6/6, 0% | 6/6, 0% | 6/6, 0% |
+| highpass_hz=800 | 0/6, 100% | 0/6, 100% | 0/6, 100% |
+| snr_db=14 | 6/6, 2% | 6/6, 2% | 6/6, 2% |
+| dropouts_per_s=10 | 6/6, 2% | 6/6, 2% | 6/6, 2% |
+| deck=good | 24/24, 0% | 24/24, 0% | 24/24, 0% |
+| deck=worn | 24/24, 2% | 24/24, 2% | 24/24, 2% |
+| deck=bad | 0/24, 93% | 1/24 (10), 40% | 2/24 (11), 40% |
+
