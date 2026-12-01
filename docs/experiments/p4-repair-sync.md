@@ -149,11 +149,23 @@ without it, the loader works as before; only its pilot-restart counter moved fro
   when it goes quiet instead of waiting for ever.
 - **Repairing, at the end.** Before parity rebuilds anything, each remembered chunk that parity can't
   rebuild is tried: the noted symbols at the value across their threshold, singly and in pairs, the
-  nearest first, at most 64 CRC checks of about 23,000 T each. Notes in the header and in the last
-  chunk's padding are left out; notes in the CRC bytes change the stored CRC instead.
+  nearest first, at most 64 checks. The CRC is linear, so no check recomputes it. When the chunk is
+  remembered, the loader keeps the CRC read xor the CRC of what was read: the change a repair must
+  make. Each candidate's own change is worked out once, as the CRC from zero of its xor followed by
+  the bytes to the end of the frame, with a 1 KB table that jumps 16 zero bytes at a time (about
+  1,000 T a candidate). Every check is then a 16-bit compare, and a chunk with 16 notes takes about
+  25,000 T, where a first version, recomputing the CRC for each check, took up to 1.5 million.
+  Notes in the header and the padding are left out; notes in the CRC bytes count as changes to the
+  CRC read. The last chunk's padding is zero, so a misread there is folded into the change wanted
+  when the chunk is remembered, and needs no candidate.
+- **With guided rewinds.** Before it asks for a rewind, the guided loader tries to mend what it
+  remembered, in the pilot of the next chunk, and asks again. Each remembered chunk is tried once
+  until it is heard again. A first version used the full CRC recompute here and lost the next chunk
+  while it worked, which without parity then needed the rewind anyway; at 25,000 T a chunk it fits.
 
 Costs, from `tools/p4build.py`: the timing part grows from 441 to 556 bytes, the rest from 712 to
-1,596, the work area from 1,280 to 3,168 bytes. After a good chunk the loader needs about 430 T more
+1,955 (1,269 to 2,582 with guided rewinds), the work area from 1,280 to 4,224 bytes (2,048 to 4,992
+guided). Building the jump table takes about 80,000 T at the start of a load. After a good chunk the loader needs about 430 T more
 before the next sync search; after a bad one about 21,000 T more (51,000 T after the chunk in all,
 against the 73,000 T the pilot allows at nominal speed and 57,000 T at 28% fast).
 
@@ -165,9 +177,9 @@ against the 73,000 T the pilot allows at nominal speed and 57,000 T at 28% fast)
 |---|---|---|---|
 | jitter 12.5 us | 6/6 | 6/6 | 6/6 |
 | **jitter 15 us** | 6/6 | **1/6 (2)** | **6/6** |
-| jitter 17.5 us | 6/6 | 0/6 | 0/6 (1) |
+| jitter 17.5 us | 6/6 | 0/6 | 0/6 |
 | jitter 20 us | 6/6 | 0/6 | 0/6 |
-| hiss 12 dB | 0/6 | 0/6 (2) | 0/6 (1) |
+| hiss 12 dB | 0/6 | 0/6 (2) | 0/6 |
 | worn deck | 22/24 | 24/24 | 24/24 |
 | bad deck | 5/24 (11) | 21/24 (24) | 22/24 (24) |
 
@@ -176,19 +188,26 @@ Every other point (speed ±30%, wow 8%, jitter 10 us, a 1.5 kHz treble cut, azim
 format.md section 5.9 on every row both sweeps run.
 
 A separate run of 120 loads with repair on (30 each at 15, 17.5 and 20 us of jitter and on the bad
-deck) repaired 127 chunks and returned no block with wrong data. At 15 us it loaded 30 of 30.
+deck) repaired 138 chunks and returned no block with wrong data. At 15 us it loaded 30 of 30.
 
 `tests/test_loader.py` adds clean loads of the repair build in every profile, with and without
-parity, its threshold eye, and six cases on hand-made tapes:
+parity and guided rewinds, its threshold eye, a 32 KB guided load with repair (the time between
+chunks), and cases on hand-made tapes:
 - two misread chunks in a group (repair mends one, parity the other);
 - one misread chunk in a group, which is left to parity;
 - misreads in the short last chunk, in a CRC byte, and two in one chunk;
+- a misread in the last chunk's padding;
 - a misread a whole step off, which is not guessed at;
 - a false sync 12 pilot halves before the real one;
+- guided loads, with and without parity, that mend instead of asking for a rewind;
 - the caller's registers kept.
 
-What the Z80 version does not do yet: work with guided rewinds, or give the repair a cheaper CRC
-check than recomputing all 258 bytes.
+The hand-made misreads in the tests sit 25 T past a threshold, so whether they read wrong depends
+on the phase of the loader's 38 T sampling, which moves whenever the time between chunks changes.
+Each repair test therefore plays its tape at 8 phases (`PHASES`): every run must load right, and some
+run must show the case under test. On such a tape, at 155 T a half, a misread at a given phase
+either reads right anyway or is mended (57 of 57 in a sweep of 96); a few cases land outside the
+1.5 counts that are noted, which real tape will do too.
 
 ## Reproducing
 

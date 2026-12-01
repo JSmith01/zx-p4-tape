@@ -45,7 +45,7 @@ To keep `p4fast.asm` in a fixed spot while the rest of the program moves, assemb
 
 | EQU | default | meaning |
 |---|---|---|
-| `P4_WORK` | required | Work area, 256-aligned. Size is `P4_WORK_SIZE`: $500 (1,280 bytes), $800 (2,048 bytes) with `P4_GUIDED`, or $A20 + 36 per repair slot with `P4_REPAIR` ($C60, 3,168 bytes, with the default 16 slots). |
+| `P4_WORK` | required | Work area, 256-aligned. Size is `P4_WORK_SIZE`: $500 (1,280 bytes), $800 (2,048 bytes) with `P4_GUIDED`, or with `P4_REPAIR` $1080 (4,224 bytes) with the default 16 repair slots, $1380 (4,992 bytes) with `P4_GUIDED` as well; each slot more or less is 38 bytes. |
 | `P4_PARBUF` | required with parity | Buffers for parity chunks: 256 bytes per group, 256-aligned. |
 | `P4_PARBUF_GROUPS` | 16 | Groups `P4_PARBUF` can hold. A block with more groups is refused (status 2). |
 | `P4_PROFILE` | 570 | Pulse width: 570, 855 or 427 T. Must match the tape. |
@@ -53,8 +53,8 @@ To keep `p4fast.asm` in a fixed spot while the rest of the program moves, assemb
 | `P4_PARITY` | 1 | Rebuild one lost chunk per parity group. With 0, the group size passed must be 0. |
 | `P4_GUIDED` | 0 | Guided rewinds: tell the player when to rewind and how far (see below). |
 | `P4_REPEAT_LIMIT` | 2 | Guided: rewinds for the same chunk before it reports "damaged". |
-| `P4_REPAIR` | 0 | Mend chunks that fail their CRC by trying their least certain symbols, and recover from a false sync in a pilot (see [Repair](#repair)). Needs `P4_TRACK`; not with `P4_GUIDED` yet. |
-| `P4_REPAIR_SLOTS` | 16 | Repair: chunks with a bad CRC it can remember, 1–64. 36 bytes each. |
+| `P4_REPAIR` | 0 | Mend chunks that fail their CRC by trying their least certain symbols, and recover from a false sync in a pilot (see [Repair](#repair)). Needs `P4_TRACK`. |
+| `P4_REPAIR_SLOTS` | 16 | Repair: chunks with a bad CRC it can remember, 1–64. 38 bytes each. |
 | `P4_REPAIR_TRIES` | 64 | Repair: CRC checks it may spend on one chunk, 1–255. Fewer tries mean a smaller chance of a wrong repair. |
 | `P4_HOOK` | none | Address of a routine called between chunks (see below). |
 | `P4_FAST_ANYWHERE` | 0 | 1 lets `p4fast.asm` sit outside $8000–$BFFF. |
@@ -79,8 +79,10 @@ The timing part and the rest, in bytes, from `tools/p4build.py`:
 | on | off | on | off | 441 | 1,045 | 2,048 |
 | off | on | off | off | 347 | 712 | 1,280 |
 | off | off | off | off | 347 | 488 | 1,280 |
-| on | on | off | on | 556 | 1,596 | 3,168 |
-| on | off | off | on | 556 | 1,372 | 3,168 |
+| on | on | off | on | 556 | 1,955 | 4,224 |
+| on | off | off | on | 556 | 1,731 | 4,224 |
+| on | on | on | on | 556 | 2,582 | 4,992 |
+| on | off | on | on | 556 | 2,358 | 4,992 |
 
 On top of that come the parity buffers, 256 bytes per group in the largest block loaded. The saver, `p4save.asm`, is 606 bytes with parity support and 523 without. It also needs its own 256-byte buffer when it saves with parity.
 
@@ -155,7 +157,9 @@ On top of that come the parity buffers, 256 bytes per group in the largest block
 
 With `P4_REPAIR equ 1` the loader does two more things.
 
-**It mends chunks that fail their CRC.** Every P4 symbol is one full period, so a symbol read wrong stays in its place and the rest of the chunk is still right. While it reads, the loader notes each symbol whose count came within 1.5 counts (about 57 T) of a threshold. When a chunk with a good header fails its CRC, it keeps up to 16 of those notes and the chunk's CRC, and puts the chunk's bytes where they belong. At the end of the block, for each such chunk that parity can't rebuild, it tries the noted symbols at the value across their threshold, one at a time and then in pairs, until the CRC passes or it has spent `P4_REPAIR_TRIES` checks.
+**It mends chunks that fail their CRC.** Every P4 symbol is one full period, so a symbol read wrong stays in its place and the rest of the chunk is still right. While it reads, the loader notes each symbol whose count came within 1.5 counts (about 57 T) of a threshold. When a chunk with a good header fails its CRC, it keeps up to 16 of those notes, the CRC read and the CRC of what was read, and puts the chunk's bytes where they belong. At the end of the block, for each such chunk that parity can't rebuild, it tries the noted symbols at the value across their threshold, one at a time and then in pairs, until the CRC passes or it has made `P4_REPAIR_TRIES` checks. The CRC is linear, so each candidate's effect on it is worked out once (about 1,000 T, with a table that jumps 16 bytes at a time) and each check is a compare. The last chunk's padding is known to be zero, so a misread there is put right without a check.
+
+With guided rewinds, the loader tries this before it asks for a rewind: if mending the chunks it remembered makes the block whole, or leaves every group within what parity can rebuild, it asks for nothing. Each remembered chunk is tried once, until it is heard again.
 
 This is for edge jitter, P4's weak spot: on the simulated decks, a 2 KB block with 15 us rms of jitter loads every time instead of 1 in 6. It does little for chunks broken by dropouts or lost pulses, whose errors are not near a threshold.
 
@@ -163,9 +167,10 @@ This is for edge jitter, P4's weak spot: on the simulated decks, a 2 KB block wi
 
 What it costs:
 
-- **Memory:** about 1,000 bytes more code and a 3,168-byte work area (with 16 slots).
+- **Memory:** about 1,400 bytes more code and a 4,224-byte work area (with 16 slots; 4,992 with guided rewinds).
 - **Time between chunks:** about 430 T more after a good chunk. After a chunk that fails its CRC, about 21,000 T to remember it, during the next pilot. Together with the CRC check, the next lock then starts about 51,000 T after the chunk. The lock needs to start within about 73,000 T on a tape at nominal speed, and within about 57,000 T on one running 28% fast, the most the lock accepts.
-- **Time at the end:** up to `P4_REPAIR_TRIES` CRC checks of about 23,000 T for each chunk it tries to mend: 1.5 million T, 0.4 s, at most, per chunk. A program that loads blocks back to back has the next block's 1-second lead pilot for this.
+- **Time at the start:** about 80,000 T to build the jump table, before the tape is heard.
+- **Time to mend:** about 25,000 T for a chunk with 16 noted symbols, less with fewer. With guided rewinds this can happen in the pilot of the next chunk, which has room for about one such chunk; a longer job can cost the next chunk, which the rewind logic then asks for.
 - **Registers:** it uses IX and IY inside, but still keeps the caller's IX and IY.
 
 **A wrong repair is possible.** A 16-bit CRC passes a wrong candidate about once in 65,536 tries, so a search of 64 tries is fooled about once in 1,000 searches that fail. A wrong repair means a chunk of wrong data in a block that reports itself whole. To keep that rare, the loader repairs only chunks that parity can't rebuild, and only tries symbols that were near a threshold. Lower `P4_REPAIR_TRIES` for a smaller risk (16 tries: about once in 4,000). A program that must never take wrong data should check the block itself, with its own checksum.

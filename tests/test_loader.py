@@ -181,8 +181,8 @@ def guided_parity_no_rewind():
 
 def guided_big(job):
     """32 KB guided, chunks back to back: the evaluation must fit in a pilot."""
-    group, damage = job
-    opt = Options(guided=1, parity=1)
+    group, damage, *rest = job
+    opt = Options(guided=1, parity=1, repair=rest[0] if rest else 0)
     data = payload(32768, group)
     p = pulses(data, group, opt)
     sig = ideal(p)
@@ -192,7 +192,7 @@ def guided_big(job):
     r = harness.load(sig, 32768, ID, group, opt, dest=0x0000)   # the simulated RAM is flat
     asked = bool(r.hints_seen & {1, 3})
     ok = r.status == 0 and r.mem(0, 32768) == data and asked == (damage and not group)
-    return f'guided 32 KB, group {group}, damage {damage}', ok, \
+    return f'guided 32 KB, group {group}, damage {damage}, repair {opt.repair}', ok, \
         f'status {r.status} got {r.var("got")}/{r.var("total")} hints {sorted(r.hints_seen)}'
 
 
@@ -240,33 +240,54 @@ def other_block():
 
 def misread(p, data, group, opt, index, symbols):
     """Misread symbols of a chunk by a hair: lengthen both halves of each by
-    160 T, so the period lands 35 T past the threshold above: past the
-    loop's 19 T of doubt, and inside the 1.5 counts (57 T) that repair looks
-    at. (A symbol 3 is shortened instead.) `symbols` are numbers within the
-    frame (0 = the block id's top two bits)."""
+    155 T, so the period lands 25 T past the threshold above (a symbol 3 is
+    shortened instead). Whether it reads wrong then depends on the phase of
+    the loader's 38 T sampling; if it does, it is within the 1.5 counts that
+    repair notes. `symbols` are numbers within the frame (0 = the block id's
+    top two bits)."""
     q = list(p)
     span = [s for s in chunk_spans(data, group, opt) if s[0] == index][0]
     for j in symbols:
         k = span[1] + 2 * j
-        d = -160 if q[k] == p4format.PROFILES[str(opt.profile)].halves[3] else 160
+        d = -155 if q[k] == p4format.PROFILES[str(opt.profile)].halves[3] else 155
         q[k] += d
         q[k + 1] += d
     return q
 
 
-def repair_two():
-    """Two chunks of one group misread: parity can't rebuild both. Repair
-    mends one, then leaves the other to parity."""
-    data = payload(3000, 9)
+PHASES = range(0, 40, 5)                # T added to the first pulse: the sampling phase
+
+
+def phased(q, n, group, opt, **kw):
+    """Load the tape at every sampling phase."""
     out = []
-    for rep in (0, 1):
-        opt = Options(repair=rep)
-        p = pulses(data, 4, opt)
-        q = misread(misread(p, data, 4, opt, 1, [400]), data, 4, opt, 2, [900, 1001])
-        r = harness.load(ideal(q), 3000, ID, 4, opt)
-        out.append((r.status, r.mem(0x6000, 3000) == data, r.var('repaired') if rep else 0, r.var('fixed')))
-    ok = out[0][0] == 1 and out[1] == (0, True, 1, 1)
-    return 'repair and parity mend two misread chunks of a group', ok, str(out)
+    for shift in PHASES:
+        t = list(q)
+        t[0] += shift
+        out.append(harness.load(ideal(t), n, ID, group, opt, **kw))
+    return out
+
+
+def failed(r):
+    """Chunks that failed their CRC and were remembered for repair."""
+    return r.cpu.mem[r.sym['p4.nrecs']]
+
+
+def repair_two():
+    """Two chunks of one group misread: parity rebuilds one at most. Repair
+    mends what parity can't."""
+    data = payload(3000, 9)
+    opt = Options(repair=1)
+    p = pulses(data, 4, opt)
+    q = misread(misread(p, data, 4, opt, 1, [400, 700]), data, 4, opt, 2, [900, 1001])
+    runs = phased(q, 3000, 4, opt)
+    plain = phased(q, 3000, 4, Options())
+    ok = (all(r.status == 0 and r.mem(0x6000, 3000) == data for r in runs)
+          and any(r.var('repaired') >= 1 and r.var('fixed') == 1 for r in runs)
+          and any(r.status == 1 for r in plain))
+    return 'repair and parity mend two misread chunks of a group', ok, \
+        f'repaired {[r.var("repaired") for r in runs]} fixed {[r.var("fixed") for r in runs]} ' \
+        f'plain {[r.status for r in plain]}'
 
 
 def repair_guard():
@@ -274,25 +295,43 @@ def repair_guard():
     opt = Options(repair=1)
     data = payload(3000, 10)
     p = pulses(data, 4, opt)
-    r = harness.load(ideal(misread(p, data, 4, opt, 5, [300])), 3000, ID, 4, opt)
-    ok = r.status == 0 and r.mem(0x6000, 3000) == data and r.var('fixed') == 1 and r.var('repaired') == 0
-    return 'repair leaves to parity what parity can do', ok, f'status {r.status} fixed {r.var("fixed")} repaired {r.var("repaired")}'
+    runs = \
+        phased(misread(p, data, 4, opt, 5, [300, 600]), 3000, 4, opt)
+    ok = (all(r.status == 0 and r.mem(0x6000, 3000) == data and r.var('repaired') == 0 for r in runs)
+          and any(r.var('fixed') == 1 for r in runs))
+    return 'repair leaves to parity what parity can do', ok, \
+        f'fixed {[r.var("fixed") for r in runs]} repaired {[r.var("repaired") for r in runs]}'
 
 
 def repair_edges():
     """No parity: a misread in the short last chunk's data, one in a CRC byte,
-    and one past the last chunk's length (the padding is known to be zero)."""
+    and two in one chunk. The padding is known to be zero."""
     opt = Options(repair=1, parity=0)
     data = payload(2600, 11)                     # chunk 10 holds 40 bytes
     p = pulses(data, 0, opt)
     q = misread(p, data, 0, opt, 10, [4 * (3 + 20)])              # data byte 20
     q = misread(q, data, 0, opt, 3, [4 * 259 + 1])                # CRC high byte
     q = misread(q, data, 0, opt, 7, [4 * (3 + 100) + 2, 4 * (3 + 150) + 1])  # two in one chunk
-    r = harness.load(ideal(q), 2600, ID, 0, opt, dest=0x6010)
-    ok = (r.status == 0 and r.mem(0x6010, 2600) == data and r.var('repaired') == 3
-          and r.mem(0x6010 + 2600, 32) == bytes(32))
+    runs = phased(q, 2600, 0, opt, dest=0x6010)
+    ok = (all(r.status == 0 and r.mem(0x6010, 2600) == data and r.mem(0x6010 + 2600, 32) == bytes(32)
+              and r.var('repaired') == failed(r) for r in runs)
+          and max(r.var('repaired') for r in runs) == 3)
     return 'repair: the short last chunk, a CRC byte, two in a chunk', ok, \
-        f'status {r.status} repaired {r.var("repaired")}'
+        f'repaired {[r.var("repaired") for r in runs]}'
+
+
+def repair_padding():
+    """A misread in the last chunk's padding: zero is known, so the chunk is
+    mended though no candidate is tried there."""
+    opt = Options(repair=1, parity=0)
+    data = payload(2600, 15)                     # chunk 10: 40 bytes, then padding
+    p = pulses(data, 0, opt)
+    q = misread(p, data, 0, opt, 10, [4 * (3 + 100), 4 * (3 + 20) + 1])
+    runs = phased(q, 2600, 0, opt, dest=0x6010)
+    ok = (all(r.status == 0 and r.mem(0x6010, 2600) == data and r.mem(0x6010 + 2600, 32) == bytes(32)
+              for r in runs)
+          and any(r.var('repaired') == 1 for r in runs))
+    return 'repair: a misread in the padding', ok, f'repaired {[r.var("repaired") for r in runs]}'
 
 
 def repair_too_far():
@@ -326,6 +365,36 @@ def flywheel():
     return 'flywheel: a false sync in the pilot costs nothing', out == [1, 0], str(out)
 
 
+def guided_repair(job):
+    """Guided: misreads that parity can't cover. Without repair the loader
+    asks for a rewind and finishes on the second copy of the tape; with it,
+    it mends them in the pilot and asks for nothing."""
+    parity = job
+    group = 4 if parity else 0
+    data = payload(3000, 14)
+    out = []
+    for rep in (0, 1):
+        opt = Options(guided=1, parity=parity, repair=rep)
+        p = pulses(data, group, opt)
+        q = misread(p, data, group, opt, 1, [400, 700])
+        if parity:
+            q = misread(q, data, group, opt, 2, [4 * (3 + 150) + 1, 4 * (3 + 50)])
+        runs = []
+        for shift in PHASES:
+            t = list(q)
+            t[0] += shift
+            runs.append(harness.load(join(ideal(t), ideal(p)), 3000, ID, group, opt))
+        out.append(runs)
+    plain, mended = out
+    ok = (all(r.status == 0 and r.mem(0x6000, 3000) == data for r in plain + mended)
+          and any(1 in r.hints_seen for r in plain)
+          and all(1 not in r.hints_seen for r in mended if r.var('repaired') == failed(r))
+          and any(r.var('repaired') >= 1 and 1 not in r.hints_seen for r in mended))
+    return f'guided with repair, parity {parity}: mends instead of asking to rewind', ok, \
+        f'plain rewinds {[1 in r.hints_seen for r in plain]} repaired {[r.var("repaired") for r in mended]} ' \
+        f'rewinds {[1 in r.hints_seen for r in mended]}'
+
+
 def repair_registers():
     opt = Options(repair=1)
     data = payload(300)
@@ -353,8 +422,8 @@ def main():
                     for n in (1, 257, 3000):
                         for g in ((0, 3) if parity else (0,)):
                             jobs.append((clean, (opt, n, g)))
-                    if track and not guided:            # repair needs tracking
-                        opt = Options(profile=profile, track=1, parity=parity, repair=1)
+                    if track:                           # repair needs tracking
+                        opt = Options(profile=profile, track=1, parity=parity, guided=guided, repair=1)
                         for n in (1, 257, 3000):
                             for g in ((0, 3) if parity else (0,)):
                                 jobs.append((clean, (opt, n, g)))
@@ -365,11 +434,13 @@ def main():
     for machine in ('48k', '128k', 'plus3', 'pentagon'):
         for seed in range(2):
             jobs.append((worn, (machine, seed)))
-    for job in ((0, True), (8, False)):              # about 5 minutes each
+    for job in ((0, True), (8, False), (8, False, 1)):   # about 5 minutes each
         jobs.append((guided_big, job))
+    for parity in (0, 1):
+        jobs.append((guided_repair, parity))
     for fn in (parity_one, parity_last, parity_two_then_resume, guided_rewind, guided_parity_no_rewind,
                args, registers, hook_abort, other_block, repair_two, repair_guard, repair_edges,
-               repair_too_far, flywheel, repair_registers):
+               repair_padding, repair_too_far, flywheel, repair_registers):
         jobs.append((single, fn))
     for opt in {j[1][0] for j in jobs if j[0] is clean}:
         harness.build(opt)

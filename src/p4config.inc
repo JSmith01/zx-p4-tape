@@ -63,19 +63,23 @@ P4_REPAIR_TRIES equ 64
 
     IF P4_REPAIR
     ASSERT P4_TRACK                     ; repair reads the counts that tracking keeps
-    ASSERT !P4_GUIDED                   ; not combined with guided rewinds yet
     ASSERT P4_REPAIR_SLOTS >= 1 && P4_REPAIR_SLOTS <= 64
     ASSERT P4_REPAIR_TRIES >= 1 && P4_REPAIR_TRIES <= 255
     ENDIF
 
 P4_REPAIR_NOTES equ 16                  ; noted symbols kept for a bad chunk
-P4_REPAIR_REC   equ 4 + 2*P4_REPAIR_NOTES ; bytes a remembered chunk takes
+P4_REPAIR_REC   equ 6 + 2*P4_REPAIR_NOTES ; bytes a remembered chunk takes
 
     IF P4_GUIDED
-P4_WORK_SIZE equ $800
+P4_REPAIR_AT equ $800                   ; repair's part of the work area
     ELSE
+P4_REPAIR_AT equ $500
+    ENDIF
     IF P4_REPAIR
-P4_WORK_SIZE equ $a20 + P4_REPAIR_SLOTS*P4_REPAIR_REC
+P4_WORK_SIZE equ P4_REPAIR_AT + $920 + P4_REPAIR_SLOTS*P4_REPAIR_REC
+    ELSE
+    IF P4_GUIDED
+P4_WORK_SIZE equ $800
     ELSE
 P4_WORK_SIZE equ $500
     ENDIF
@@ -93,9 +97,10 @@ POS     equ @P4_WORK+$500       ; guided: tape position of each chunk index
 IDXAT   equ @P4_WORK+$600       ; guided: chunk index at each position
 GSTART  equ @P4_WORK+$700       ; guided: first position of each group
 GEND    equ @P4_WORK+$780       ; guided: position after it
-NEARP   equ @P4_WORK+$500       ; repair: by 2*count, how near a threshold it is
-SYMS    equ @P4_WORK+$600       ; repair: that code for every symbol of the chunk
-RECS    equ @P4_WORK+$a20       ; repair: the bad chunks remembered
+NEARP   equ @P4_WORK+@P4_REPAIR_AT        ; repair: by 2*count, how near a threshold it is
+JTAB    equ @P4_WORK+@P4_REPAIR_AT+$100   ; repair: the CRC state 16 zero bytes on (4 pages)
+SYMS    equ @P4_WORK+@P4_REPAIR_AT+$500   ; repair: that code for every symbol of the chunk
+RECS    equ @P4_WORK+@P4_REPAIR_AT+$920   ; repair: the bad chunks remembered
 
 HP0     equ @P4T_HP0            ; B's start for a pilot half
 HMIN_B  equ @P4T_HMIN_B         ; shorter than this is no pilot half

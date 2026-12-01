@@ -139,6 +139,9 @@ run:
     inc (hl)                    ; chunks on the tape, data and parity
 
     call crc_table
+    IF @P4_REPAIR
+    call build_jumps
+    ENDIF
     IF @P4_GUIDED
     call build_layout
     ENDIF
@@ -248,6 +251,10 @@ run:
     ld (cur_pos),a
     call evaluate
     jp z,verify
+    IF @P4_REPAIR
+    call mend_first
+    jp z,verify
+    ENDIF
     call tell
     jp .next
     ELSE
@@ -353,6 +360,10 @@ run:
     ld (cur_pos),a
     call evaluate
     jp z,verify
+    IF @P4_REPAIR
+    call mend_first
+    jp z,verify
+    ENDIF
     call tell
     jp .next
     ELSE
@@ -857,14 +868,19 @@ tell:
 ; symbol j): 0, or bit 0 set with bit 6 (the other value is the one above)
 ; and bit 7 (1.5 counts away rather than 0.5).
 ;
-; A record in RECS: index, CRC high, CRC low, n, then n notes of 2 bytes:
-; the symbol number (11 bits) with the code's bits 6 and 7 on top.
+; A record in RECS: index, the CRC read (high, low), n (bit 7: tried since),
+; then P4_REPAIR_NOTES notes of 2 bytes, the symbol number (11 bits) with the
+; code's bits 6 and 7 on top, and last the change to the CRC that would mend
+; the chunk (high, low): the CRC read xor the CRC of what was read, with the
+; padding of the last chunk taken as zero.
 ; ---------------------------------------------------------------------------
 
-; A chunk with a good header and a bad CRC, index C, is in STAGE: remember
-; its noted symbols and its CRC, and keep its bytes where they belong.
-; About 25,000 T, within the pilot that follows. Changes everything but IX.
+; A chunk with a good header and a bad CRC, index C, is in STAGE, DE the CRC
+; of what was read: remember its noted symbols and both CRCs, and keep its
+; bytes where they belong. About 21,000 T, within the pilot that follows.
+; Changes everything but IX.
 remember:
+    ld (rp_want),de
     ld h,HIGH OKT
     ld l,c
     ld a,(hl)
@@ -953,6 +969,56 @@ remember:
     jr .block
 .scanned:
     pop bc
+    ld hl,(rp_rec)              ; the change that would mend it
+    ld de,1+2*P4_REPAIR_NOTES
+    add hl,de
+    ld (rp_addr),hl
+    ld a,(STAGE+259)
+    ld de,(rp_want)
+    xor d
+    ld (hl),a
+    inc hl
+    ld a,(STAGE+260)
+    xor e
+    ld (hl),a
+    ld a,(nchunks)              ; the last data chunk, if short: its padding
+    dec a                       ; is zero, so any of it read otherwise
+    cp c                        ; changes the CRC as well
+    jr nz,.copy
+    ld a,(last_len+1)
+    or a
+    jr nz,.copy
+    push bc
+    ld a,(last_len)
+    ld e,a
+    ld d,0
+    ld hl,STAGE+3
+    add hl,de                   ; HL: the first padding byte
+    neg
+    ld b,a                      ; B: padding bytes left, this one included
+.pad:
+    ld a,(hl)
+    or a
+    jr z,.pad_ok
+    push bc
+    push hl
+    dec b                       ; bytes after this one
+    call crc_delta
+    ld hl,(rp_addr)
+    ld a,(hl)
+    xor d
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    xor e
+    ld (hl),a
+    pop hl
+    pop bc
+.pad_ok:
+    inc hl
+    djnz .pad
+    pop bc
+.copy:
     ld a,c                      ; keep the bytes where the chunk belongs
     call chunk_at
     ex de,hl
@@ -1018,7 +1084,7 @@ remember:
     inc l
     djnz .code
     pop bc
-    jr .next_block
+    jp .next_block
 
 ; H: HIGH NEARP, A: a threshold T. Clear the marks at T-2 .. T+1.
 unmark:
@@ -1038,12 +1104,13 @@ unmark:
     ld (hl),a
     ret
 
-; At the end: try to mend each remembered chunk that is still missing and
-; that parity cannot rebuild.
+; Try to mend each remembered chunk that is still missing, that parity cannot
+; rebuild, and that has not been tried since it was remembered. Keeps IX.
 repair_all:
     ld a,(nrecs)
     or a
     ret z
+    push ix
     ld hl,RECS
     ld b,a
 .each:
@@ -1055,11 +1122,22 @@ repair_all:
     add hl,de
     pop bc
     djnz .each
+    pop ix
     ret
 
-; HL: a record. Z or nothing to do: left alone; else mended if it can be.
+; HL: a record. The CRC is linear: flipping bits of one byte changes it by an
+; amount that depends only on those bits and on how far the byte is from the
+; end. The change that would mend the chunk was kept when it was remembered,
+; each candidate's change takes about 1,000 T (JTAB jumps 16 bytes at a time),
+; and every try is a compare. About 25,000 T for 16 candidates.
 repair_one:
     ld (rp_rec),hl
+    inc hl
+    inc hl
+    inc hl
+    bit 7,(hl)
+    ret nz                      ; tried already since it was remembered
+    ld hl,(rp_rec)
     ld c,(hl)
     ld h,HIGH OKT
     ld l,c
@@ -1072,58 +1150,86 @@ repair_one:
     call chunk_at
     ld (rp_home),hl
     ld (rp_len),bc
+    ld hl,(rp_rec)              ; the change the flips must make
+    ld de,4+2*P4_REPAIR_NOTES
+    add hl,de
+    ld d,(hl)
+    inc hl
+    ld e,(hl)
+    ld (rp_want),de
+    ld a,d
+    or e
+    jp z,.right                 ; none: only the padding was misread
     call candidates
     ld a,(rp_n)
     or a
-    ret z
+    jr z,.give_up
     ld a,P4_REPAIR_TRIES
     ld (rp_tries),a
-    xor a                       ; one symbol at a time
+    ld ix,rp_cand               ; one symbol at a time
+    ld a,(rp_n)
+    ld b,a
 .single:
-    ld (rp_i),a
-    call flip_i
-    call crc_ok
-    jr z,.mended
-    call flip_i
-    ld a,(rp_tries)
-    or a
-    ret z
-    ld a,(rp_i)
-    inc a
-    ld hl,rp_n
-    cp (hl)
-    jr c,.single
-    xor a                       ; then two
+    ld a,(rp_want+1)
+    cp (ix+3)
+    jr nz,.s_no
+    ld a,(rp_want)
+    cp (ix+4)
+    jr z,.one
+.s_no:
+    ld hl,rp_tries
+    dec (hl)
+    jr z,.give_up
+    ld de,8
+    add ix,de
+    djnz .single
+    ld a,(rp_n)                 ; then two: IX the first, IY the second
+    dec a
+    jr z,.give_up
+    ld c,a
+    ld ix,rp_cand
 .first:
-    ld (rp_i),a
-    inc a
-    ld hl,rp_n
-    cp (hl)
-    ret nc
-    call flip_i
-    ld a,(rp_i)
-    inc a
+    push ix
+    pop iy
+    ld b,c
 .second:
-    ld (rp_j),a
-    call flip_j
-    call crc_ok
-    jr z,.mended
-    call flip_j
-    ld a,(rp_tries)
-    or a
-    jr z,.undo
-    ld a,(rp_j)
-    inc a
-    ld hl,rp_n
+    ld de,8
+    add iy,de
+    ld a,(ix+3)
+    xor (iy+3)
+    ld hl,rp_want+1
     cp (hl)
-    jr c,.second
-    call flip_i
-    ld a,(rp_i)
-    inc a
-    jr .first
-.undo:
-    jp flip_i
-.mended:
+    jr nz,.p_no
+    ld a,(ix+4)
+    xor (iy+4)
+    ld hl,rp_want
+    cp (hl)
+    jr z,.two
+.p_no:
+    ld hl,rp_tries
+    dec (hl)
+    jr z,.give_up
+    djnz .second
+    ld de,8
+    add ix,de
+    dec c
+    jr nz,.first
+.give_up:
+    ld hl,(rp_rec)
+    inc hl
+    inc hl
+    inc hl
+    set 7,(hl)                  ; tried: not again until heard again
+    ret
+.two:
+    push ix
+    push iy
+    pop ix
+    call flip
+    pop ix
+.one:
+    call flip
+.right:
     ld hl,(rp_rec)
     ld a,(hl)                   ; the index
     ld h,HIGH OKT
@@ -1133,6 +1239,15 @@ repair_one:
     inc (hl)
     ld hl,repaired
     inc (hl)
+    ret
+
+; IX: a candidate. Flip its symbol where it is.
+flip:
+    ld l,(ix+0)
+    ld h,(ix+1)
+    ld a,(hl)
+    xor (ix+2)
+    ld (hl),a
     ret
 
 ; C: a missing chunk. NZ: parity cannot do without it.
@@ -1204,10 +1319,11 @@ needed:
     or 1
     ret
 
-; From the record's notes, the candidates: the byte each symbol is in and the
-; xor that turns it into the value across its threshold, the nearest (0.5
-; counts) first. Notes in the header or the padding are left out: the header
-; passed its checks, and the padding is zero.
+; From the record's notes, the candidates, the nearest (0.5 counts) first.
+; Each takes 8 bytes in rp_cand: where its byte is now, the xor that turns
+; the symbol into the value across its threshold, and the change that makes
+; to the CRC (high, low). Notes in the header or the padding are left out:
+; the header passed its checks, and the padding is zero.
 candidates:
     xor a
     ld (rp_n),a
@@ -1219,11 +1335,11 @@ candidates:
     inc hl
     inc hl
     inc hl
-    ld b,(hl)                   ; n
-    inc hl
-    ld a,b
-    or a
+    ld a,(hl)
+    and $7f                     ; n
     ret z
+    ld b,a
+    inc hl
 .note:
     push bc
     ld e,(hl)
@@ -1234,7 +1350,7 @@ candidates:
     ld a,d
     and $80
     cp c
-    jr nz,.next                 ; not this pass
+    jp nz,.next                 ; not this pass
     ld a,d
     ld (rp_j),a                 ; keep the flags
     and 7
@@ -1242,17 +1358,18 @@ candidates:
     ld a,e
     and 3
     xor 3
-    ld b,a                      ; B: 2-bit places above the bottom (3 for bits 7-6)
+    ld (rp_sh),a                ; 2-bit places above the bottom (3 for bits 7-6)
     srl d
     rr e
     srl d
-    rr e                        ; DE: frame offset
-    push bc
+    rr e
+    ld (rp_f),de                ; the frame offset
     call frame_byte             ; HL: where that byte is now; NC: leave it out
-    pop bc
-    jr nc,.next
+    jp nc,.next
+    ld (rp_addr),hl
+    ld a,(rp_sh)
+    ld b,a
     ld a,(hl)
-    push bc
     inc b
     jr .down_go
 .down:
@@ -1260,7 +1377,6 @@ candidates:
     rrca
 .down_go:
     djnz .down
-    pop bc
     and 3
     ld d,a                      ; D: the symbol as read
     ld a,(rp_j)
@@ -1268,15 +1384,19 @@ candidates:
     ld a,d
     jr nz,.above
     or a
-    jr z,.next                  ; nothing below 0
+    jp z,.next                  ; nothing below 0
     dec a
     jr .other
 .above:
     cp 3
-    jr z,.next                  ; nothing above 3
+    jp z,.next                  ; nothing above 3
     inc a
 .other:
     xor d                       ; the bits that change
+    ld d,a
+    ld a,(rp_sh)
+    ld b,a
+    ld a,d
     inc b
     jr .up_go
 .up:
@@ -1284,31 +1404,175 @@ candidates:
     rlca
 .up_go:
     djnz .up
-    ld d,a                      ; D: the xor, in place
+    ld (rp_x),a                 ; the xor, in place
     ld a,(rp_n)
     cp P4_REPAIR_NOTES
-    jr nc,.next
+    jp nc,.next
     inc a
     ld (rp_n),a
     dec a
     add a,a
     add a,a
-    ld c,a
-    ld b,0
-    ex de,hl                    ; HL: the xor in H; DE: the byte's address
-    push hl
+    add a,a
+    ld e,a
+    ld d,0
     ld hl,rp_cand
-    add hl,bc
+    add hl,de
+    push hl                     ; the entry
+    ld hl,258                   ; message bytes after this one: 258 - offset
+    ld de,(rp_f)                ; (the CRC covers id, index and the body;
+    or a                        ; offset 2, the complement, is not in it)
+    sbc hl,de
+    jr c,.in_crc
+    ld b,l
+    ld a,(rp_x)
+    call crc_delta
+    jr .store
+.in_crc:                        ; a symbol of the CRC itself: offset 259 is
+    ld a,(rp_x)                 ; its high byte, 260 its low byte
+    ld d,a
+    ld e,0
+    ld a,(rp_f)
+    cp LOW 259
+    jr z,.store
+    ld e,d
+    ld d,0
+.store:
+    pop hl
+    ld bc,(rp_addr)
+    ld (hl),c
+    inc hl
+    ld (hl),b
+    inc hl
+    ld a,(rp_x)
+    ld (hl),a
+    inc hl
+    ld (hl),d
+    inc hl
     ld (hl),e
-    inc hl
-    ld (hl),d
-    inc hl
-    pop de
-    ld (hl),d
 .next:
     pop hl
     pop bc
-    djnz .note
+    dec b
+    jp nz,.note
+    ret
+
+; DE: the change to the CRC from xoring A into a message byte with B bytes
+; after it: the CRC, from zero, of that byte and B zero bytes. Single steps for
+; B mod 16, then jumps of 16 through JTAB: at most about 1,800 T.
+crc_delta:
+    ld l,a
+    ld h,HIGH CRCT
+    ld d,(hl)
+    inc h
+    ld e,(hl)
+    ld a,b
+    and 15
+    jr z,.jumps
+    push bc
+    ld b,a
+    call zero_steps
+    pop bc
+.jumps:
+    ld a,b
+    rrca
+    rrca
+    rrca
+    rrca
+    and 15
+    ret z
+    ld b,a
+.jump:
+    ld l,d
+    ld h,HIGH JTAB
+    ld a,(hl)
+    inc h
+    ld c,(hl)
+    ld l,e
+    inc h
+    xor (hl)
+    ld d,a
+    inc h
+    ld a,c
+    xor (hl)
+    ld e,a
+    djnz .jump
+    ret
+
+; DE: a CRC state, B (1-255) zero bytes on.
+zero_steps:
+    ld h,HIGH CRCT
+.step:
+    ld l,d
+    ld a,(hl)
+    xor e
+    ld d,a
+    inc h
+    ld e,(hl)
+    dec h
+    djnz .step
+    ret
+
+; JTAB: a CRC state 16 zero bytes on, as A[high byte] xor B[low byte]: pages
+; 0, 1 hold A's high and low bytes, pages 2, 3 B's. The state moves linearly,
+; so each table is the xor of 8 basis states. About 32,000 T, once a load.
+build_jumps:
+    ld h,HIGH JTAB
+    ld de,$0100
+    call .table
+    ld h,HIGH JTAB+2
+    ld de,$0001
+.table:
+    ld a,h
+    ld (bj_page),a
+    xor a
+    ld l,a
+    ld (hl),a
+    inc h
+    ld (hl),a
+    inc a
+    ld (bj_n),a                 ; 2^bit: entries done so far
+.bit:
+    push de                     ; this bit's state
+    ld b,16
+    call zero_steps
+    ld a,(bj_page)
+    ld h,a
+    ld a,(bj_n)
+    ld c,a
+    ld l,0
+.fill:                          ; entry 2^bit + i = entry i xor the basis
+    ld a,(hl)
+    xor d
+    ld b,a
+    ld a,l
+    add a,c
+    ld l,a
+    ld (hl),b
+    sub c
+    ld l,a
+    inc h
+    ld a,(hl)
+    xor e
+    ld b,a
+    ld a,l
+    add a,c
+    ld l,a
+    ld (hl),b
+    sub c
+    ld l,a
+    dec h
+    inc l
+    ld a,l
+    cp c
+    jr nz,.fill
+    pop de
+    sla e                       ; the next bit
+    rl d
+    ld a,(bj_n)
+    add a,a
+    ld (bj_n),a
+    jr nz,.bit
     ret
 
 ; DE: a frame offset. C and HL: where that byte is now (at home, or the CRC in
@@ -1349,67 +1613,53 @@ frame_byte:
     or a
     ret
 
-; Flip candidate rp_i or rp_j: xor its byte with its mask.
-flip_j:
-    ld a,(rp_j)
-    jr flip
-flip_i:
-    ld a,(rp_i)
-flip:
-    add a,a
-    add a,a
-    ld e,a
-    ld d,0
-    ld hl,rp_cand
-    add hl,de
-    ld e,(hl)
-    inc hl
-    ld d,(hl)
-    inc hl
-    ld a,(de)
-    xor (hl)
-    ld (de),a
+    IF @P4_GUIDED
+; Guided: before asking for a rewind, mend what can be mended (the tape is
+; about to be stopped anyway). Z: the block is whole now.
+mend_first:
+    ld a,(hint)
+    cp 2
+    jr z,.no                    ; keep playing: nothing is lost yet
+    call untried
+    jr z,.no
+    call repair_all
+    jp evaluate
+.no:
+    or 1
     ret
 
-; Z: the CRC of block id, index, the bytes at home and the zero padding is the
-; one in the record. Counts a try. About 23,000 T.
-crc_ok:
-    ld hl,rp_tries
-    dec (hl)
-    ld de,$ffff
-    ld a,(blk_id)
-    call crc_update
-    ld hl,(rp_rec)
-    ld a,(hl)
-    call crc_update
-    ld hl,(rp_home)
-    ld bc,(rp_len)
-.body:
-    ld a,(hl)
-    call crc_update
-    inc hl
-    dec bc
-    ld a,b
-    or c
-    jr nz,.body
-    ld a,(rp_len)               ; zeros up to 256 bytes
-    neg
-    jr z,.padded
+; NZ: a remembered chunk is still missing and has not been tried.
+untried:
+    ld a,(nrecs)
+    or a
+    ret z
     ld b,a
-.pad:
+    ld hl,RECS
+.rec:
+    ld c,(hl)
+    push hl
+    inc hl
+    inc hl
+    inc hl
+    bit 7,(hl)
+    jr nz,.done
+    ld h,HIGH OKT
+    ld l,c
+    ld a,(hl)
+    or a
+    jr z,.found
+.done:
+    pop hl
+    ld de,P4_REPAIR_REC
+    add hl,de
+    djnz .rec
     xor a
-    call crc_update
-    djnz .pad
-.padded:
-    ld hl,(rp_rec)
-    inc hl
-    ld a,(hl)
-    cp d
-    ret nz
-    inc hl
-    ld a,(hl)
-    cp e
     ret
+.found:
+    pop hl
+    inc a
+    ret
+    ENDIF
     ENDIF
 
 ; CRC-16/CCITT-FALSE: DE = crc, A = byte. Keeps BC, HL.
@@ -1495,11 +1745,17 @@ rp_len:     dw 0                ; its bytes at home
 rp_home:    dw 0                ; and where they are
 rp_n:       db 0                ; candidates
 rp_tries:   db 0                ; CRC checks left
-rp_i:       db 0
-rp_j:       db 0
+rp_j:       db 0                ; a note's flags
+rp_sh:      db 0                ; its 2-bit places above the bottom of its byte
+rp_f:       dw 0                ; its frame offset
+rp_addr:    dw 0                ; where its byte is
+rp_x:       db 0                ; the xor that flips it
+rp_want:    dw 0                ; the change to the CRC that would mend the chunk
+bj_page:    db 0
+bj_n:       db 0
 rp_m:       db 0                ; missing data chunks in the group
 rp_p:       db 0                ; its parity chunk is held
-rp_cand:    ds 4*P4_REPAIR_NOTES ; address and xor mask of each candidate
+rp_cand:    ds 8*P4_REPAIR_NOTES ; the candidates
     ENDIF
     IF @P4_GUIDED
 npos:       db 0

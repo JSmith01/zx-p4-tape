@@ -20,7 +20,7 @@ sys.path[:0] = [str(ROOT / 'sim'), str(ROOT / 'tools')]
 from z80 import Z80                                     # noqa: E402
 
 SJASMPLUS = Path(os.environ.get('SJASMPLUS', ROOT.parent / 'zx3d' / '.tools' / 'sjasmplus' / 'sjasmplus'))
-WORK, PARBUF, STACK = 0xb000, 0x9800, 0xbe00
+WORK, PARBUF, STACK = 0xa800, 0x9800, 0xbe00   # work: up to $F60 bytes (guided and repair)
 HOOK_LOG = 0xbf80          # events the hook saw: count, then the last 64 events
 HINTS_SEEN = 0xbfd0        # guided: bit n set once hint n was reported
 
