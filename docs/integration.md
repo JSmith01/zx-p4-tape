@@ -69,20 +69,23 @@ The saver, `p4save.asm`, reads `P4_PROFILE` and three options of its own:
 
 ### Sizes
 
-The timing part and the rest, in bytes, from `tools/p4build.py`:
+The timing part and the rest, in bytes, from `tools/p4build.py`. "ZX0" is both parts in one piece,
+packed with ZX0 v2 (`z88dk-zx0`): what a program that compresses its code stores for the loader.
+Unpacking needs the 68-byte `example/zx0/dzx0_standard.asm`, unless the program has it already. The
+work area is RAM the loader uses while it runs; it is never stored.
 
-| tracking | parity | guided | repair | `p4fast.asm` | `p4load.asm` | work area |
-|---|---|---|---|---|---|---|
-| on | on | off | off | 441 | 712 | 1,280 |
-| on | on | on | off | 441 | 1,269 | 2,048 |
-| on | off | off | off | 441 | 488 | 1,280 |
-| on | off | on | off | 441 | 1,045 | 2,048 |
-| off | on | off | off | 347 | 712 | 1,280 |
-| off | off | off | off | 347 | 488 | 1,280 |
-| on | on | off | on | 556 | 1,955 | 4,224 |
-| on | off | off | on | 556 | 1,731 | 4,224 |
-| on | on | on | on | 556 | 2,582 | 4,992 |
-| on | off | on | on | 556 | 2,358 | 4,992 |
+| tracking | parity | guided | repair | `p4fast.asm` | `p4load.asm` | ZX0 | work area |
+|---|---|---|---|---|---|---|---|
+| on | on | off | off | 441 | 712 | 894 | 1,280 |
+| on | on | on | off | 441 | 1,269 | 1,287 | 2,048 |
+| on | off | off | off | 441 | 488 | 726 | 1,280 |
+| on | off | on | off | 441 | 1,045 | 1,125 | 2,048 |
+| off | on | off | off | 347 | 712 | 820 | 1,280 |
+| off | off | off | off | 347 | 488 | 650 | 1,280 |
+| on | on | off | on | 556 | 1,955 | 1,884 | 4,224 |
+| on | off | off | on | 556 | 1,731 | 1,720 | 4,224 |
+| on | on | on | on | 556 | 2,582 | 2,331 | 4,992 |
+| on | off | on | on | 556 | 2,358 | 2,173 | 4,992 |
 
 On top of that come the parity buffers, 256 bytes per group in the largest block loaded. The saver, `p4save.asm`, is 606 bytes with parity support and 523 without. It also needs its own 256-byte buffer when it saves with parity.
 
