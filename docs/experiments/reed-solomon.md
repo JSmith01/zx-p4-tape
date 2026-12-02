@@ -34,35 +34,60 @@ The single faults use 6 tapes each and the reference decks 24, each with a secon
 Every mended chunk is compared with the tape, and a wrong one counts as lost.
 
 **The Z80 decoder.** `sim/rsdec.asm` is a general errors-and-erasures decoder for any n up to 255 and
-2t from 2 to 16. It computes syndromes by Horner's rule with log/exp tables, then runs
-Berlekamp-Massey from the erasure locator, a Chien search and Forney. `sim/test_rsdec.py` runs it on
-the T-state-exact core against `sim/rs.py`.
+2t from 2 to 16. It computes syndromes by Horner's rule, runs Berlekamp-Massey from the erasure locator
+G(x), divides the errata locator by G(x) so that the Chien search looks only for the unknown errors,
+and finds every value by Forney. `sim/test_rsdec.py` runs it on the T-state-exact core against
+`sim/rs.py`.
 
 ## Results: the Z80 decoder
 
-743 bytes of code. The EXP and LOG tables (512 bytes) are built at run time in 16,000 T. The work
-page is 224 bytes. In 600 random cases (n from 2t+2 to 255, 2t of 4, 8 and 16, up to one erratum past
-capacity) it corrected every word within `2e + f <= 2t` and agreed with the reference on every
-success and failure. Past capacity it returned a wrong codeword 19 times, as the reference does: any
-bounded-distance decoder can, and that is what the CRC is for.
+Two builds, chosen by `RS_TABLES`:
+
+- **compact** (`RS_TABLES = 0`): 974 bytes of code and the EXP and LOG tables (512 bytes), built at
+  run time in 16,000 T. Every multiplication goes through the logs.
+- **fast** (`RS_TABLES = 7` for t = 4): 1,239 bytes of code, the same 512 bytes and seven more
+  256-byte tables of `x * alpha^j`, 2,304 bytes of tables in all, built in 106,000 T. Syndrome j runs
+  through table j at 22 T a byte (86 T with logs), and a Chien search for up to 4 errors keeps its
+  terms as values in four registers, stepping each through a table.
+
+Both use a 241-byte work page. In 600 random cases (n from 2t+2 to 255, 2t of 4, 8 and 16, up to one
+erratum past capacity) every build corrected every word within `2e + f <= 2t` and agreed with the
+reference on every success and failure. Past capacity it returned a wrong codeword 19 times, as the
+reference does: any bounded-distance decoder can, and that is what the CRC is for.
 
 T-states for one P4 codeword (131 + 2t bytes), the worst of 5 tries:
 
-| 2t | clean (syndromes only) | 1 error | t/2 errors | t errors | 2t erasures |
-|---|---|---|---|---|---|
-| 4 | 46,700 | 85,100 | 84,100 | 99,900 | 117,600 |
-| 8 | 96,300 | 145,000 | 162,400 | 202,300 | 240,400 |
-| 16 | 203,300 | 272,300 | 356,000 | 458,800 | 549,500 |
+| build | 2t | clean (syndromes only) | 1 error | t/2 errors | t errors | 2t erasures |
+|---|---|---|---|---|---|---|
+| first version | 8 | 96,300 | 145,000 | 162,400 | 202,300 | 240,400 |
+| compact | 4 | 38,700 | 63,400 | 72,900 | 90,000 | 50,700 |
+| compact | 8 | 87,900 | 125,400 | 147,700 | 182,500 | 124,300 |
+| compact | 16 | 194,600 | 244,900 | 310,200 | 406,800 | 322,800 |
+| fast, 7 tables | 4 | 14,500 | 33,900 | 34,100 | 38,800 | 26,500 |
+| fast, 7 tables | 8 | **29,300** | **55,200** | 63,200 | **80,300** | 65,600 |
+| fast, 15 tables | 16 | 61,500 | 99,100 | 137,900 | 274,000 | 189,700 |
 
-A chunk is two codewords, and a chunk that fails its CRC has an error in at least one. At t = 4 it
-takes 240,000 to 400,000 T to decode, **70 to 115 ms**. The earlier estimate of 0.2 to 1 s a codeword
-was for RS(255,223), t = 16, and is the right order for that code: at 2t = 16 this decoder takes 0.06
-to 0.16 s for a 147-byte codeword, and more at 255 bytes. P4 needs a much smaller code.
+A chunk is two codewords, and a chunk that fails its CRC has an error in at least one. At t = 4 the
+fast build decodes it in 84,000 to 161,000 T, **24 to 46 ms**; the compact build in 61 to 104 ms. The
+first version took 70 to 115 ms. The earlier estimate of 0.2 to 1 s a codeword was for RS(255,223),
+t = 16, and is the right order for a plain decoder of that code; the compact build takes 0.06 to 0.12
+s for a 147-byte codeword at 2t = 16. P4 needs a much smaller code.
 
-Nothing here is optimised. Syndromes with one 256-byte multiplication table per root (2 KB at t = 4)
-would cost about 26 T a byte instead of 86, cutting the clean case by about two-thirds. The Chien
-search could run unrolled. Even so, decoding cannot fit in the next chunk's pilot (at most about
-22,000 T are left there after a bad chunk), so a loader would decode at the end of the block, as `P4_REPAIR` does.
+Where the fast build's time goes, for 4 errors in a t = 4 codeword (80,300 T): syndromes 30,000,
+Berlekamp-Massey 19,000, the Chien search 13,000, the evaluator 7,000, Forney 6,000. The syndromes
+are close to the floor of this method. What made the rest faster:
+
+- **Chien over the unknown errors only.** Berlekamp-Massey started from G(x) gives L(x) = G(x) s(x).
+  Dividing by G(x) leaves s(x), of degree at most t, so the search has at most 4 terms at t = 4
+  whatever the erasures, and none at all when there are only erasures. That halved the time with 8
+  erasures, in both builds.
+- **Degree bounds in Berlekamp-Massey.** The locator after step r has degree at most
+  max(L, r + 1 + f - L), so each step works out only that many coefficients instead of 2t + 1, and
+  the discrepancy sums only L + 1 terms.
+- **Inline multiplications** where one factor's log is known for a whole loop.
+
+Even the fast build cannot decode in the next chunk's pilot (at most about 22,000 T are left there
+after a bad chunk), so a loader would decode at the end of the block, as `P4_REPAIR` does.
 
 ## Results: the model
 
@@ -114,7 +139,8 @@ t = 2 and 26 at t = 4. Each of those had a 1 in 65,536 chance of passing.
 
 1. **Both reasons in section 4.8 were wrong for P4.** Most damage is substitutions: about 75% of
    damaged frames over the sweep, about 40% on the bad deck. A decoder for the code P4 would use is
-   743 bytes and 70 to 115 ms a damaged chunk, not "over 1 KB" and "0.2 to 1 s a codeword".
+   974 bytes and 61 to 104 ms a damaged chunk, or 24 to 46 ms with 1.8 KB more tables, not "over 1 KB"
+   and "0.2 to 1 s a codeword".
 2. **RS is the jitter remedy that format.md section 6 is missing.** t = 4 (16 bytes a chunk, +4.8% of
    tape) loads every block at 17.5 us, where repair loads none on the first pass. t = 8 (+9.4%) loads
    every block at 20 us, where every P4 profile fails today and the ROM loads. Section 6 names a wider
@@ -139,11 +165,12 @@ Measured: the decoder above. Estimated, nothing written:
   check bytes (16 at t = 4) in a slot. At the end of the block, before parity, each kept chunk is
   gathered into two codewords, decoded and checked against its CRC again. A chunk with a damaged
   header has no known place; it would need a 277-byte holding buffer, or be left to parity. Perhaps
-  1 KB of code with the decoder, plus 512 bytes of tables and a few hundred bytes of slots. That is
-  less than `P4_REPAIR` (1,243 bytes more code, 2,944 more work area), and the timed part is not
-  touched.
-- **Waiting.** 70 to 115 ms a damaged chunk at the end of the block. Negligible on the worn deck. At
-  17.5 us of jitter, where about 85% of chunks fail their CRC, a 32 KB block would take about 11 s more,
+  1.2 KB of code with the compact decoder, plus 512 bytes of tables and a few hundred bytes of
+  slots (1.5 KB and 2.3 KB of tables with the fast one). That is about what `P4_REPAIR` costs (1,243
+  bytes more code, 2,944 more work area), and the timed part is not touched.
+- **Waiting.** 24 to 46 ms a damaged chunk at the end of the block with the fast build, 61 to 104 ms
+  with the compact one. Negligible on the worn deck. At 17.5 us of jitter, where about 85% of chunks
+  fail their CRC, a 32 KB block would take about 4 s more with the fast build (about 10 s compact),
   instead of failing.
 - **Saver.** Encoding is a shift register with 2t multiplications a byte: roughly 70,000 T a codeword
   with log tables, about 40 ms of held level after each chunk at t = 4. `tools/p4tape.py` would
@@ -161,6 +188,6 @@ they show dropouts, parity already covers them. Section 4.8 of format.md now poi
 
 ```sh
 python3 sim/rs.py              # codec self-test, 1 s
-python3 sim/test_rsdec.py      # the Z80 decoder against sim/rs.py, with timings, about 5 s
+python3 sim/test_rsdec.py      # three decoder builds against sim/rs.py, with timings, about 8 s
 python3 sim/rsmodel.py         # the model sweep, about 4 minutes on 10 cores
 ```

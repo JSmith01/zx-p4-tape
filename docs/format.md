@@ -463,7 +463,7 @@ to 20/24. It changes nothing within noise for dropouts and cannot help jitter. I
 | h = 427 as the default | 6.1 s against 6.9 s per 2 KB | bad deck 0/24 (4.6) |
 | 34 T loop | gains 2 T of 285 | I/O contention costs 11.8% (4.7) |
 | 31 T parity loop | gains 3.5 T | key press flips the parity (4.7) |
-| Reed-Solomon in a chunk | 743-byte decoder, 70 to 115 ms a bad chunk at t = 4 | jitter fix, format change: deferred (4.8) |
+| Reed-Solomon in a chunk | 974-byte decoder, 24 to 104 ms a bad chunk at t = 4 | jitter fix, format change: deferred (4.8) |
 | per-chunk FEC, interleaving | errors are slips, chunk is the erasure unit | replacement wins (4.8) |
 | 16+2 (P+Q) parity | `11*p` times 8+1's failures, 1% more tape | deferred, not rejected (4.9) |
 | ROM-compatible layout | one XOR byte, no chunks | not tried (4.10) |
@@ -550,9 +550,9 @@ None of this moves the result by more than 5%.
 This section first said Reed-Solomon needs over 1 KB of code with tables, takes 0.2 to 1 s a codeword
 on a Z80 and cannot follow a bit slip, "the only error this channel makes". Measured since
 ([experiments/reed-solomon.md](experiments/reed-solomon.md)): most damage is substitutions, which a
-misread symbol is, since each symbol is one full period; a Z80 errors-and-erasures decoder is 743 bytes
-plus 512 bytes of tables built at run time, and decodes a damaged chunk (two codewords, t = 4) in 70 to
-115 ms at the end of the block. With 16 check bytes a chunk (+4.8% of tape) the model loads every block
+misread symbol is, since each symbol is one full period; a Z80 errors-and-erasures decoder is 974 bytes
+plus 512 bytes of tables built at run time, and decodes a damaged chunk (two codewords, t = 4) in 61 to
+104 ms at the end of the block, or 24 to 46 ms with 1.8 KB more tables. With 16 check bytes a chunk (+4.8% of tape) the model loads every block
 at 17.5 us of jitter, and with 32 (+9.4%) at 20 us. It does not help the bad deck, whose losses are
 mostly slips and missed frames, so parity stays. It is a format change, deferred until real decks show
 whether jitter matters. What follows holds for slips. Interleaving inside a chunk does
