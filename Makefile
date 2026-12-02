@@ -9,7 +9,7 @@ export SJASMPLUS ZX0
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes timing test test-quick test-dig test-probe dig-sweep dig-probe dig-nrz clean
+.PHONY: all lib example tapes timing test test-quick test-dig test-probe test-digshow dig-sweep dig-probe dig-nrz dig-show dig-video clean
 
 all: lib example
 
@@ -49,6 +49,7 @@ test-dig:
 	$(PYTHON) tests/test_dig.py
 	$(PYTHON) tests/test_probe.py --quick
 	$(PYTHON) tests/test_nrz.py
+	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
 
 # The probe tape, with its comparison against the loader on the player model
 # (a few minutes).
@@ -70,6 +71,24 @@ dig-nrz:
 dig-sweep:
 	mkdir -p build/dig
 	$(PYTHON) dig/sweep.py --seeds 3 --json build/dig/sweep.json
+
+# The demo with its screen and block in A1 (dig/show.asm): build/dig/show/
+# digshow.tzx, digshow.pzx, digshow-44k.wav, digshow-48k.wav.
+DIG_ENV = TOOLS_PATH="$(TOOLS_PATH)" ZX_ROM48="$(TOOLS_PATH)/zesarux/48.rom"
+dig-show:
+	$(DIG_ENV) $(PYTHON) dig/make_show.py --out build/dig/show
+
+# That tape loaded and played on the Z80 core: TZX pulses and both WAVs
+# through the player model, 48K and 128K (about 20 s; also in test-dig).
+test-digshow:
+	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
+
+# A video of it on the Z80 core (macOS): build/dig/digshow.mov and .png
+# (a few minutes).
+dig-video:
+	$(DIG_ENV) $(PYTHON) dig/video.py --out build/dig/video
+	swiftc -O dig/encode_video.swift -o build/dig/encode_video
+	build/dig/encode_video build/dig/video build/dig/digshow.mov 40
 
 clean:
 	rm -rf build

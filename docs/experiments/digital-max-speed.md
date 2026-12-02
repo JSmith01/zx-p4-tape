@@ -862,6 +862,24 @@ B144x4, which has 8 to 11 T at A1's worst points; the payload keeps A1's margins
 - All of it is simulation, and the EAR values are guesses. The probe tape should be played on real
   machines before any of these choices is final.
 
+## The demo tape
+
+Main's demo (`example/`), with its screen and 14 KB block in A1 instead of P4 (`dig/show.asm`,
+`dig/make_show.py`, `make dig-show`). The BASIC loader is the same, and the REM line holds the A1 loader,
+the show and the sum check. That is 3,715 bytes, packed with ZX0 to 1,592, the unpacker included. This is
+the recommendation above put into practice. Times include the 1 s pause after each block, the last one too.
+
+| | ROM stage | screen and block | whole tape |
+|---|---|---|---|
+| main's P4 tape (`p4demo.tzx`) | 20.2 s (1,928 B in the REM) | 51.6 s in P4, with its pauses | 71.8 s |
+| A1 tape (`digshow.tzx`) | 18.5 s (1,592 B in the REM) | 6.8 s (4.8 s of A1 and two 1 s pauses) | 25.4 s |
+
+On the Z80 core (`tests/test_digshow.py`), the whole tape from `LOAD ""` loads and runs the show on the
+48K and the 128K. That holds for the TZX's pulses and for both WAVs through the model's player at its
+base point, with no reload. `make dig-video` films it on the core's 48K as a 63 s 1080p50 movie with
+the tape's and the speaker's sound, as the NRZ and FM branches film theirs. Not yet run in an emulator or
+on a real machine.
+
 ## What it does not cover
 
 - **No real hardware.** Every figure is from the model and the Z80 core. The EAR input's coupling,
@@ -869,8 +887,8 @@ B144x4, which has 8 to 11 T at A1's worst points; the payload keeps A1's margins
   loads at 36.5 kbps with a few T to spare; with 50 Hz only A1 has a clear margin. The probe tape
   is what would settle it; it is built but has not been played on a real machine.
 - **Not built:** B (full periods), F (the fast ROM stage), C (shaped NRZ), D (more
-  lengths). No demo tape was made, and the TZX and PZX files were checked against the pulse list and
-  the reference reader, not in an emulator.
+  lengths). The TZX and PZX files, the demo tape's included, were checked against the pulse list, the
+  reference reader and the Z80 core, not in an emulator.
 - **The player** is a clean 16-bit DAC with one assumed interpolation filter. A player with a different
   filter rings differently, and the writer's precompensation is tuned to the model's. Lossy codecs,
   equalisers, resampling between 44.1 and 48 kHz, and a player that runs slow or fast by more than its
@@ -885,10 +903,12 @@ B144x4, which has 8 to 11 T at A1's worst points; the payload keeps A1's margins
 ## Reproducing
 
 ```sh
-make test-dig                                  # the loader, the probe's quick checks and the NRZ model, about 20 s
+make test-dig                                  # the loader, the probe's quick checks, the NRZ model and the demo tape, about 40 s
 make test-probe                                # the probe against the loader on the model, a few minutes
 make dig-probe                                 # the probe tape into build/dig/
 make dig-nrz                                   # NRZ in the model: build/dig/nrz-report.md, about 5 minutes
+make dig-show                                  # the demo tape in A1 into build/dig/show/
+make dig-video                                 # its video, build/dig/digshow.mov (macOS), about a minute
 python3 dig/sweep.py --seeds 3 --json build/dig/sweep.json > build/dig/sweep.md   # about 5 minutes
 python3 dig/digtape.py demo.wav --rate 44100 --basic loader.bas --code loader.bin --dig game.bin
 ```
