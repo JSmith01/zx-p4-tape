@@ -7,6 +7,9 @@ repair, like the NRZ demo on the `experiment/nrz-4b5b` branch, whose loader this
 | file | what |
 |---|---|
 | `bi.asm` | `bi.save` and `bi.load`, for any of the three codes |
+| `show.asm` | the P4 demo with its screen and 14 KB block in FM, Manchester or MFM |
+| `make_show.py` | builds its tape: `build/bi/<code><cell>/<code><cell>.tzx` |
+| `video.py`, `encode_video.swift` | film it on the Z80 core through the 48K ROM, as a 1080p50 movie |
 | `../tools/bitape.py` | the format in Python: pulses, decoding, TZX |
 | `../tests/test_bi.py` | the tests, for the five options of the experiment |
 
@@ -14,6 +17,25 @@ repair, like the NRZ demo on the `experiment/nrz-4b5b` branch, whose loader this
 python3 tests/test_bi.py --quick                             # about 15 s on 10 cores
 python3 tools/bitape.py out.tzx data.bin manchester 570      # a tape of one block
 ```
+
+## The demo
+
+`show.asm` is the P4 demo (`example/demo.asm`) with its tape in FM, Manchester or MFM. It has the same
+BASIC loader, with the packed code in its REM line. Then it loads the screen and the 14 KB block (the
+dancing figure and the two-voice tune) with `bi.load`, and plays them until a key is pressed. There are
+no chunks or parity. A block that fails says "rewind" and is loaded again from its next pilot.
+
+```sh
+python3 bi/make_show.py --code fm --cell 570        # build/bi/fm570/fm570.tzx, 77 s
+python3 bi/make_show.py --code mfm --cell 285       # build/bi/mfm285/mfm285.tzx, 49 s
+python3 bi/video.py --code fm --cell 570            # frames and sound, about half a minute
+swiftc -O bi/encode_video.swift -o build/bi/encode_video
+build/bi/encode_video build/bi/fm570/video build/bi/fm570/fm570.mov
+```
+
+The P4 demo's own tape takes 72 s, with parity.
+
+`video.py` and `encode_video.swift` are the NRZ demo's, pointed at this tape.
 
 ## The routines
 

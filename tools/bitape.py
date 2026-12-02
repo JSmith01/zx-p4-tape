@@ -96,20 +96,50 @@ def decode(halves, code, cell, length):
     return data, crc(data) == int.from_bytes(out[length:], 'big')
 
 
+ROM_PILOT, ROM_SYNC1, ROM_SYNC2, ROM_ZERO, ROM_ONE = 2168, 667, 735, 855, 1710
+
+
+class Tape:
+    """A TZX of ROM blocks and bi blocks."""
+
+    def __init__(self):
+        self.out = bytearray(b'ZXTape!\x1a\x01\x14')
+
+    def rom(self, block, pause_ms=1000, realtime=False):
+        """A standard-speed block. realtime: as a turbo block (0x11) with the
+        ROM's timings, so an emulator plays it in real time and keeps the
+        tape running into what follows (some load 0x10 blocks instantly and
+        stop the tape)."""
+        if realtime:
+            pilot = 8063 if block[0] < 0x80 else 3223
+            self.out += b'\x11' + struct.pack('<HHHHHHBH', ROM_PILOT, ROM_SYNC1, ROM_SYNC2,
+                                              ROM_ZERO, ROM_ONE, pilot, 8, pause_ms)
+            self.out += struct.pack('<I', len(block))[:3] + bytes(block)
+        else:
+            self.out += b'\x10' + struct.pack('<HH', pause_ms, len(block)) + bytes(block)
+
+    def bi(self, data, code, cell=None, pilot=1024, pause_ms=1000):
+        cell = cell or DEFAULT_CELL[code]
+        p = pulses(data, code, cell, pilot) + [cell]    # a last pulse, so the closing edge is there
+        self.out += b'\x12' + struct.pack('<HH', p[0], pilot)
+        rest = p[pilot:]
+        for i in range(0, len(rest), 255):
+            part = rest[i:i + 255]
+            self.out += b'\x13' + bytes([len(part)]) + struct.pack(f'<{len(part)}H', *part)
+        if pause_ms:
+            self.out += b'\x20' + struct.pack('<H', pause_ms)
+
+    def write(self, path):
+        with open(path, 'wb') as f:
+            f.write(self.out)
+
+
 def tzx(path, data, code, cell=None, pilot=1024):
     """A TZX with one block: a pure tone for the pilot, pulse sequences for
     the rest, and a last pulse so the closing edge is there."""
-    cell = cell or DEFAULT_CELL[code]
-    p = pulses(data, code, cell, pilot) + [cell]
-    out = bytearray(b'ZXTape!\x1a\x01\x14')
-    out += b'\x12' + struct.pack('<HH', p[0], pilot)
-    rest = p[pilot:]
-    for i in range(0, len(rest), 255):
-        part = rest[i:i + 255]
-        out += b'\x13' + bytes([len(part)]) + struct.pack(f'<{len(part)}H', *part)
-    out += b'\x20' + struct.pack('<H', 1000)
-    with open(path, 'wb') as f:
-        f.write(out)
+    t = Tape()
+    t.bi(data, code, cell, pilot)
+    t.write(path)
 
 
 if __name__ == '__main__':
