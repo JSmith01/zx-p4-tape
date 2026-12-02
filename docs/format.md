@@ -513,7 +513,10 @@ alone to bring the margin-to-noise ratio down to about 4. FM, biphase and Manche
 cost `2h` a bit (1140 T, 237 s against 209 s) and still suffer offset on their long intervals. MFM
 (570 T a bit, 125 s) and RLL(2,7) need windows of 0.25h and 0.17h, 142 T at h = 570, on single
 intervals: a peak detector and PLL job. Their one advantage, damage that stays local after a dropout,
-matters only to a code that corrects errors inside a chunk.
+matters only to a code that corrects errors inside a chunk. [experiments/fm-manchester.md](experiments/fm-manchester.md)
+measures all of these on the model decks. The pilot's bias for each level removes most of the offset
+error, but FM and Manchester still load the bad deck 13 to 15 of 24 against P4's 21. They make three
+decisions for each one of P4's, and each decision can fail.
 
 A later model experiment, [experiments/nrz-line-codes.md](experiments/nrz-line-codes.md), measured
 4B5B (NRZI) and 8b/10b (NRZ) on the same decks. Single-interval timing error on the bad deck is 53 to

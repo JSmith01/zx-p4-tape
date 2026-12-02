@@ -173,6 +173,55 @@ def runs_nrzi(bits):
 MARKERS = {'long': [5], 'jk': [1, 4, 4]}
 
 
+# The biphase family (kind 'bi'): FM (biphase mark), Manchester (biphase
+# level) and MFM, written as half-bit windows of `cell` T, '1' where an edge
+# ends the window. The sync's last edge is time 0.
+#   fm          an edge at every bit boundary, and one mid-bit for a 1:
+#               gaps of 1 and 2 windows, DC-free;
+#   manchester  an edge mid-bit always (its direction is the bit), and one
+#               at the boundary between equal bits: gaps of 1 and 2, DC-free;
+#   mfm         an edge mid-bit for a 1, and at the boundary between two 0s:
+#               gaps of 2, 3 and 4 windows, not DC-free.
+# Manchester and MFM start from a preamble bit 1 whose mid-bit edge is the
+# sync's last edge.
+
+
+def bits_of(data):
+    return ''.join(f'{b:08b}' for b in data)
+
+
+def windows_bi(code, bits):
+    if code == 'fm':
+        return ''.join(b + '1' for b in bits)
+    b = '1' + bits + '1'            # preamble; the trailing 1 only settles the last boundary
+    w = []
+    for i in range(len(b) - 1):
+        if code == 'mfm':
+            w += [b[i], '1' if b[i] == '0' == b[i + 1] else '0']
+        else:
+            w += ['1', '1' if b[i] == b[i + 1] else '0']
+    return ''.join(w)[1:]
+
+
+def unwindows_bi(code, w, nbits):
+    if code == 'fm':
+        if '0' in w[1:2 * nbits:2]:
+            return None
+        bits = w[0:2 * nbits:2]
+    elif code == 'mfm':
+        bits = w[1:2 * nbits:2]
+    else:
+        if '0' in w[1:2 * nbits:2]:
+            return None
+        out, b = [], '1'
+        for i in range(nbits):
+            if w[2 * i] == '0':
+                b = '0' if b == '1' else '1'
+            out.append(b)
+        bits = ''.join(out)
+    return bytes(int(bits[i:i + 8], 2) for i in range(0, 8 * (nbits // 8), 8))
+
+
 def mark_groups(group, n=FRAME_BYTES):
     return [group] * (n // group) + ([n % group] if n % group else [])
 
@@ -182,7 +231,10 @@ class Format:
         self.name, self.kind, self.cell, self.code = name, kind, cell, code
         self.mark, self.group = mark, group
         self.pilot_half = 4 * (570 if kind == 'p4' else cell)
-        self.max_run = {'4b5b': 4, '8b10b': 5}.get(code)
+        self.max_run = {'4b5b': 4, '8b10b': 5, 'fm': 2, 'manchester': 2, 'mfm': 4}.get(code)
+        self.min_run = 2 if code == 'mfm' else 1
+        # the shortest half on tape, which sets the debounce
+        self.short = 570 if kind == 'p4' else self.min_run * cell
         if mark:
             self.mark_cells = sum(MARKERS[mark])
             self.span = 10 * group + 1 + self.mark_cells    # cells, group start to group start
@@ -202,6 +254,9 @@ class Format:
                 if k < len(sizes) - 1:
                     runs += MARKERS[self.mark]
             return [self.cell, self.cell] + [r * self.cell for r in runs]
+        if self.kind == 'bi':
+            runs = runs_nrzi(windows_bi(self.code, bits_of(frame)))
+            return [self.short, self.short] + [r * self.cell for r in runs]
         if self.code == '4b5b':
             runs = runs_nrzi(bits_4b5b(frame))
         else:
@@ -230,7 +285,13 @@ FORMATS = [
     Format('4B5B, 5-cell marker /4 bytes, c570', 'nrzm', 570, '4b5b', 'long', 4),
     Format('4B5B, J K marker /4 bytes, c570', 'nrzm', 570, '4b5b', 'jk', 4),
     Format('4B5B, J K marker /8 bytes, c570', 'nrzm', 570, '4b5b', 'jk', 8),
+    Format('FM h570', 'bi', 570, 'fm'),
+    Format('FM h499', 'bi', 499, 'fm'),
+    Format('Manchester h570', 'bi', 570, 'manchester'),
+    Format('MFM, shortest 570', 'bi', 285, 'mfm'),
+    Format('MFM, shortest 998', 'bi', 499, 'mfm'),
 ]
+FORMAT = {f.name: f for f in FORMATS}
 
 # ------------------------------------------------------------ the reader
 
@@ -371,6 +432,47 @@ def read_nrz(ed, fmt, p, bias, mode):
     if fmt.code == '4b5b':
         return unbits_4b5b(s[:need])
     return unbits_8b10b(s[1:need + 1])
+
+
+def read_bi(ed, fmt, p, bias, mode):
+    """FM, Manchester, MFM, one gap at a time. mode 0, 1, 2 as read_nrz;
+    mode 3, decision feedback: each gap is read as the period it makes with
+    the gap before, less that gap's decided length. The two gaps of a period
+    have opposite levels, so the comparator offset cancels as on P4's full
+    periods; the speed error doubles, and a tracked offset (as read_p4)
+    takes it out. A wrong decision is carried into the next one."""
+    c = p / 4
+    nbits = FRAME_BYTES * 8
+    need = 2 * nbits + (0 if fmt.code == 'fm' else 1)
+    timeout = (fmt.max_run + 0.5) * c + 2 * LOOP
+    off = [0.0, 0.0]
+    offp = 0.0
+    b0 = bias if mode else [0.0, 0.0]
+    t0 = ed.t
+    pieces, have = [], 0
+    prev = None
+    while have < need:
+        r = ed.next(timeout)
+        if r is None:
+            return None
+        t, lvl = r
+        raw = t - t0
+        t0 = t
+        if mode == 3:
+            m = (raw - bias[lvl] if prev is None else raw + prev[0] - prev[1] * c) - offp / 8
+        else:
+            m = raw - b0[lvl] - (off[lvl] / 8 if mode == 2 else 0)
+        n = int(m / c + 0.5)
+        if not fmt.min_run <= n <= fmt.max_run:
+            return None
+        if mode == 3:
+            offp += m - n * c
+        else:
+            off[lvl] += m - n * c
+        prev = raw, n
+        pieces.append('0' * (n - 1) + '1')
+        have += n
+    return unwindows_bi(fmt.code, ''.join(pieces)[:need], nbits)
 
 
 def read_nrzm(ed, fmt, p, bias, mode, log=None):
@@ -608,6 +710,8 @@ def repair(frame, suspects, fmt, layout):
 DECODERS = {
     'p4': [('untracked', False), ('tracked', True)],
     'nrz': [('pilot cell', 0), ('+ bias by level', 1), ('+ tracked bias', 2)],
+    'bi': [('pilot cell', 0), ('+ bias by level', 1), ('+ tracked bias', 2),
+           ('decision feedback, tracked', 3)],
     'nrzm': [('markers resync', 'resync'), ('+ group clock, length fix', 'fix'),
              ('+ tracked bias', 'fix+track'), ('+ markers by time', 'fix+track+time'),
              ('+ repair search', 'fix+track+time+repair')],
@@ -621,7 +725,7 @@ def load(signal, fmt, mode, layout, truth=None):
     the frames on tape by index) those an erasure code for ERASE_GROUPS
     flagged groups would also save: every byte outside the flagged groups
     right. That second set is an oracle: no such code is on the tape."""
-    db = 0.42 * (570 if fmt.kind == 'p4' else fmt.cell)
+    db = 0.42 * fmt.short
     ed = Edges(signal, db)
     good, saved = set(), set()
     stats = {'repaired': 0, 'wrong': 0, 'tries': 0}
@@ -635,6 +739,8 @@ def load(signal, fmt, mode, layout, truth=None):
             frame = read_p4(ed, p, mode)
         elif fmt.kind == 'nrz':
             frame = read_nrz(ed, fmt, p, bias, mode)
+        elif fmt.kind == 'bi':
+            frame = read_bi(ed, fmt, p, bias, mode)
         else:
             r = read_nrzm(ed, fmt, p, bias, mode)
             frame, flagged, suspects = r if r else (None, [], [])
@@ -680,8 +786,8 @@ POINTS = [('speed', 0.3), ('speed', -0.3), ('wow', 0.08), ('jitter_us', 10), ('j
 
 
 def trial(job):
-    fi, label, deck, seed = job
-    fmt = FORMATS[fi]
+    name, label, deck, seed = job
+    fmt = FORMAT[name]
     payload = random.Random(seed * 7919 + 1).randbytes(LENGTH)
     pulses = fmt.pulses(payload)
     layout = set(p4format.layout(LENGTH, GROUP))
@@ -702,7 +808,7 @@ def trial(job):
     return out
 
 
-def self_test():
+def self_test(formats=FORMATS):
     rng = random.Random(1)
     data = rng.randbytes(4000)
     bits = enc8b10b(data)
@@ -723,14 +829,19 @@ def self_test():
                 assert all(not (x == 4 and y == 4) for x, y in zip(runs, runs[1:])), (a, b, c_)
     layout = set(p4format.layout(LENGTH, GROUP))
     payload = rng.randbytes(LENGTH)
-    for fmt in FORMATS:
+    for code in ('fm', 'manchester', 'mfm'):
+        w = windows_bi(code, bits_of(data))
+        runs = runs_nrzi(w)
+        assert set(runs) == ({2, 3, 4} if code == 'mfm' else {1, 2}), (code, set(runs))
+        assert unwindows_bi(code, w, 8 * len(data)) == data, code
+    for fmt in formats:
         for name, mode in DECODERS[fmt.kind]:
             for clock in (channel.CLOCK_48, channel.CLOCK_128):
                 good, _, _ = load(channel.ideal(fmt.pulses(payload), clock), fmt, mode, layout)
                 assert good == layout, (fmt.name, name, clock, sorted(layout - good))
 
 
-def residue():
+def residue(formats=FORMATS):
     """Timing error per decision on the worn and bad decks with the random
     faults (hiss, jitter, dropouts, wow, flutter, hum) turned off: what the
     low-pass, azimuth, AC coupling and comparator offset do on their own.
@@ -743,7 +854,7 @@ def residue():
     for dname in ('worn', 'bad'):
         deck = DECKS[dname].but(snr_db=200, dropouts_per_s=0, jitter_us=0, wow=0, flutter=0, hum=0)
         scale = deck.clock / p4format.CLOCK / (1 + deck.speed)
-        for fmt in FORMATS:
+        for fmt in formats:
             roles = []
             pulses = fmt.pulses(payload, roles)
             edges, first, _ = channel.play(pulses, deck, seed=1)
@@ -782,6 +893,14 @@ def residue():
             margin = 285 if fmt.kind == 'p4' else fmt.cell / 2
             print(f'| {dname} | {fmt.name} | {bias} | {pred} | {rms:.0f} | {worst:.0f} | '
                   f'{margin:.0f} | {worst / margin:.2f} |')
+            if fmt.kind == 'bi':
+                # decision feedback: each gap with the one before, as a period
+                errs = [meas[i - 1] + meas[i] - nom[i - 1] - nom[i] for i in data if roles[i] == 'd']
+                mean = sum(errs) / len(errs)
+                rms = (sum((e - mean) ** 2 for e in errs) / len(errs)) ** 0.5
+                worst = max(abs(e) for e in errs)
+                print(f'| {dname} | {fmt.name}, decision feedback | - | - | {rms:.0f} | {worst:.0f} | '
+                      f'{margin:.0f} | {worst / margin:.2f} |')
 
 
 def groups(deck=DECKS['bad'], seeds=6):
@@ -855,10 +974,12 @@ def main():
     ap.add_argument('--json')
     ap.add_argument('--residue', action='store_true', help='only the deterministic timing error')
     ap.add_argument('--groups', action='store_true', help='what becomes of marker groups on the bad deck')
+    ap.add_argument('--only', help='comma-separated substrings: run only the formats whose name has one')
     a = ap.parse_args()
-    self_test()
+    formats = [f for f in FORMATS if not a.only or any(k in f.name for k in a.only.split(','))]
+    self_test(formats)
     if a.residue:
-        residue()
+        residue(formats)
         return
     if a.groups:
         groups()
@@ -866,18 +987,18 @@ def main():
     payload = random.Random(0).randbytes(LENGTH)
     print('| format | 2 KB block with 8+1, tape s | raw T a bit | shortest half, T |')
     print('|---|---|---|---|')
-    for f in FORMATS:
+    for f in formats:
         frame_halves = f.chunk_halves(p4format.frame(0, 0, payload[:256]))[2:]
         per_bit = sum(frame_halves) / (FRAME_BYTES * 8)
         print(f'| {f.name} | {p4format.duration(f.pulses(payload)):.2f} | {per_bit:.0f} | '
-              f'{570 if f.kind == "p4" else f.cell} |')
+              f'{f.short} |')
     print()
     jobs = []
-    for fi in range(len(FORMATS)):
+    for f in formats:
         for fault, value in POINTS:
-            jobs += [(fi, f'{fault}={value}', GOOD.but(**{fault: value}), s) for s in range(a.seeds)]
+            jobs += [(f.name, f'{fault}={value}', GOOD.but(**{fault: value}), s) for s in range(a.seeds)]
         for deck in DECKS:
-            jobs += [(fi, f'deck={deck}', DECKS[deck], 1000 + s) for s in range(a.deck_seeds)]
+            jobs += [(f.name, f'deck={deck}', DECKS[deck], 1000 + s) for s in range(a.deck_seeds)]
     with ProcessPoolExecutor() as pool:
         results = [r for rs in pool.map(trial, jobs, chunksize=1) for r in rs]
     if a.json:
