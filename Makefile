@@ -9,7 +9,7 @@ export SJASMPLUS ZX0
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes timing test test-quick clean
+.PHONY: all lib example tapes timing test test-quick test-dig dig-sweep clean
 
 all: lib example
 
@@ -43,6 +43,14 @@ test-quick:
 	$(PYTHON) tests/test_p4save.py --quick
 	$(PYTHON) tests/test_roundtrip.py
 	$(PYTHON) tests/test_build.py
+
+# The digital max-speed loader (experiment): dig/README.md.
+test-dig:
+	$(PYTHON) tests/test_dig.py
+
+dig-sweep:
+	mkdir -p build/dig
+	$(PYTHON) dig/sweep.py --seeds 3 --json build/dig/sweep.json
 
 clean:
 	rm -rf build
