@@ -1,7 +1,8 @@
 # Experiment: FM, Manchester and MFM against P4
 
-Status: model only, 2 December 2026. Branch `experiment/fm-manchester`, cut from `experiment/nrz-4b5b`
-(845e999), whose `sim/linecode.py` it extends. No Z80 code.
+Status: model, 2 December 2026; a minimal Z80 saver and loader for each option the same day (follow-up
+1). Branch `experiment/fm-manchester`, cut from `experiment/nrz-4b5b` (845e999), whose
+`sim/linecode.py` it extends. Z80: `bi/`.
 
 ## The question
 
@@ -147,8 +148,73 @@ On the worn deck every FM and Manchester row is at most 17 T worst (0.06 of the 
 
 ## What this does not cover
 
-- No Z80 code. An FM reader would be easy to write, with one threshold and a bit every one or two
-  edges. It would not change the conclusion.
+- The model's readers only. Follow-up 1 has Z80 code, but without chunks and parity, so its
+  results are not comparable row for row.
 - No repair. P4's `P4_REPAIR` mends chunks from their least certain symbols. FM could do the same, but
   it has three times as many symbols to doubt.
 - Only the decks in `sim/channel.py`. None of this has run on a real cassette.
+
+## Follow-up 1: a minimal Z80 saver and loader for each option
+
+`bi/bi.asm` is the simplest saver and loader for all three codes: one block, read in one pass, checked
+by a CRC-16, with no chunks, parity or repair. It is the same scope as the NRZ demo on
+`experiment/nrz-4b5b`. `BI_CODE` picks the code, and `BI_CELL` the window (half a bit). `bi/README.md`
+has the tape and the routines, and `tools/bitape.py` writes the same tape in Python.
+
+### How it works
+
+- **Saver.** It builds a table of each byte's 16 windows: one for a previous bit of 0 and one for 1,
+  because Manchester and MFM depend on the bit before. It writes a byte as 16 unrolled windows of
+  exactly `BI_CELL` T. The next byte's windows are fetched into `DE'` during window 6, so no window
+  does more than about 120 T of work. That is what lets MFM run at a window of 285 T.
+- **Loader.** It locks onto the pilot, calibrates and syncs like the NRZ loader, and measures a bias
+  for each level on the pilot. After each edge it times the gap with a 40 T sampling loop. A class
+  table for each level (with that bias built in) gives the gap's length in windows. The class and the
+  decoder's state (two states for each code) pick a handler, which shifts 0, 1 or 2 bits into a
+  register. Manchester reads each bit from the level after its middle edge, compared with the level
+  after the sync, as a Manchester decoder should. Every path from an edge back into the loop takes
+  40k + 8 T and leaves k in the pass count, as in the NRZ loader.
+- **Size.** About 1.8 KB, and 1 KB of tables.
+
+### Results
+
+`tests/test_bi.py`, for each option:
+
+- The saver's edges match `tools/bitape.py` to the T-state.
+- The loader keeps the 40k + 8 rule at every edge it sees, 3,000 to 4,800 edges a tape.
+- A damaged block, a block cut short and a gap the code cannot make fail with the right code.
+- The format's windows are those of the model in `sim/linecode.py`.
+
+A 2 KB block saved by the Z80 saver and loaded by the Z80 loader on the 128K, 24 seeds per deck, in
+one pass with no parity:
+
+| option | tape for 2 KB, s | good | worn | worn, no dropouts | bad | bad, no dropouts |
+|---|---|---|---|---|---|---|
+| FM h570 | 6.0 | 24/24 | 22/24 | 24/24 | 10/24 | 24/24 |
+| FM h499 | 5.3 | 24/24 | 23/24 | 24/24 | 1/24 | 3/24 |
+| Manchester h570 | 6.0 | 24/24 | 16/24 | 24/24 | 8/24 | 23/24 |
+| MFM, shortest 570 | 3.0 | 24/24 | 18/24 | 24/24 | 0/24 | 0/24 |
+| MFM, shortest 998 | 5.3 | 24/24 | 15/24 | 24/24 | 0/24 | 0/24 |
+
+Every failure was a gap the code cannot make (A = 2) or a CRC mismatch (A = 3). Neither ever loaded
+wrong bytes.
+
+### What it shows
+
+1. **All five are easy to write on the Z80.** With one table for each level and a jump table for each
+   state, a gap costs the same on every path. The loader is back to sampling at 0.72 to 0.74 of the
+   shortest gap after the longest regular path (0.57 for MFM at cell 499), and at 0.86 to 0.9 once per
+   block at the switch to the CRC.
+2. **The Z80 loader reads FM and Manchester as well as the model says, or better.** With dropouts off,
+   FM h570 loads all 24 blocks on the bad deck and Manchester 23, each 2 KB in one pass. Dropouts do
+   the damage, as for the NRZ demo: one block read in one pass cannot get past one. P4 survives
+   dropouts with chunks, parity and a second pass. These loaders have none of them, so they are not
+   comparable with P4's 21/24 on this deck.
+3. **The treble and window limits are the model's.** FM h499 and both MFMs fail the bad deck even
+   without dropouts, as in the sweep above (treble for FM h499, narrow windows and sag for MFM).
+4. **FM and Manchester differ here only in noise.** The worn deck's 22/24 against 16/24 comes from
+   dropouts landing in different places on tapes of the same length. With dropouts off, both load
+   everything.
+
+The conclusion above stands. Giving FM chunks, parity and a second pass would make it a slower P4
+making three decisions for each one of P4's. That was not built.
