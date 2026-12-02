@@ -9,7 +9,7 @@ export SJASMPLUS ZX0
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes timing test test-quick test-dig dig-sweep clean
+.PHONY: all lib example tapes timing test test-quick test-dig test-probe dig-sweep dig-probe dig-nrz clean
 
 all: lib example
 
@@ -47,6 +47,25 @@ test-quick:
 # The digital max-speed loader (experiment): dig/README.md.
 test-dig:
 	$(PYTHON) tests/test_dig.py
+	$(PYTHON) tests/test_probe.py --quick
+	$(PYTHON) tests/test_nrz.py
+
+# The probe tape, with its comparison against the loader on the player model
+# (a few minutes).
+test-probe:
+	$(PYTHON) tests/test_probe.py
+
+# The probe tape: build/dig/probe-44k.wav, probe-48k.wav, probe.tzx, probe.pzx.
+dig-probe:
+	$(PYTHON) dig/probe.py --out build/dig
+
+# NRZ (run-length and byte-burst) in the player model: build/dig/nrz.json,
+# nrz-lengths.json and the write-up's tables in nrz-report.md (about 5 minutes).
+dig-nrz:
+	mkdir -p build/dig
+	$(PYTHON) dig/nrz.py --seeds 3 --json build/dig/nrz.json > build/dig/nrz.md
+	$(PYTHON) dig/nrz.py --seeds 2 --lengths build/dig/nrz-lengths.json
+	$(PYTHON) dig/nrz.py --report build/dig/nrz.json > build/dig/nrz-report.md
 
 dig-sweep:
 	mkdir -p build/dig

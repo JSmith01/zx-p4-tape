@@ -14,13 +14,17 @@ Everything here has run only in simulation.
 | `digrun.py` | assembles the loader and runs it on the Z80 core (`sim/z80.py`) |
 | `eye.py` | the margin at every decision of a load, from the core's own sample times |
 | `sweep.py` | the margin swept over the player model's parameters |
+| `probe.py` | the probe tape: what a real EAR input does, and which profile would load (below) |
+| `probe.asm` | the probe's Z80 program, as `probe.py` writes it (do not edit) |
+| `nrz.py` | run-length and byte-burst NRZ in the player model, Python readers only (`make dig-nrz`) |
 | `../sim/digital.py` | the player model: band-limited render, DAC, AC coupling, input low-pass, comparator |
-| `../tests/test_dig.py` | the tests |
+| `../tests/test_dig.py`, `test_probe.py`, `test_nrz.py` | the tests |
 
 ```sh
 python3 dig/gen_loader.py --profile A5 -o build/dig/digload.asm   # the loader for another profile
 python3 dig/digtape.py out.wav --rate 48000 --dig data.bin         # the default, A1
 python3 tests/test_dig.py                                           # a few seconds
+make dig-probe                                                      # the probe tape into build/dig/
 python3 dig/sweep.py --seeds 3 --json build/dig/sweep.json          # about 5 minutes
 ```
 
@@ -63,3 +67,93 @@ is a half of `h + k * D` T. The check is two 8-bit sums (Fletcher-style, mod 256
 Times are for random data, pilot included; zeros are the shortest halves, so most real data loads faster.
 W44 and W48 are the whole-sample baseline, written as plain square waves of whole samples. Why A1 is the
 default, and why the faster profiles are not, is in the experiment document.
+
+## The probe tape: which profile your machine and player can take
+
+Everything above is from a model of the player and the EAR input whose values are guesses. The probe
+tape measures them on your own Spectrum and player, and says which profile would load and with how much
+to spare. What it measures and how is in the
+[experiment document](../docs/experiments/digital-max-speed.md#the-probe-tape).
+
+**Build it** with `make dig-probe`. It writes, in `build/dig/`:
+
+| file | for |
+|---|---|
+| `probe-44k.wav` | a CD player, or a phone or computer playing at 44.1 kHz |
+| `probe-48k.wav` | a player or sound card that runs at 48 kHz |
+| `probe.tzx`, `probe.pzx` | emulators (they show what a perfect signal gives) |
+
+**Play it.**
+
+1. Use the WAV that matches the player's own rate: 44.1 kHz for a CD or most phones, 48 kHz for most
+   computer sound cards. A player that resamples one rate to the other changes every length; if you
+   are unsure, run both and keep the better.
+2. Play it as a lossless file (WAV, FLAC, or a CD you burned from the WAV), never MP3 or AAC.
+3. Turn off everything that shapes the sound: equaliser, bass boost, "enhancer", loudness, normalising,
+   crossfade, gapless "smart" fades, and Bluetooth (play from the wired headphone or line output).
+4. Volume: near the top, below where it clips. On a phone, the maximum without a volume warning.
+   Then try it a step lower: the profile you choose should pass at both.
+5. On the Spectrum: `LOAD ""` (on a 128K, +2 or +3, choose Tape Loader from the menu). The program
+   loads at ROM speed in about 47 s; then the probe takes about 33 s more. Do not stop the player
+   between the two. SPACE stops the probe and goes back to BASIC.
+
+**Read the screen.** On a good channel it looks like this (a perfect signal on a 48K):
+
+```
+DIGITAL TAPE PROBE 1
+TONE 720  HI  +0 LO  +0 OFS  +0
+
+ LEN   HI   LO   LEN   HI   LO
+  96   +0   +0   240   -1   +1
+ 120   +1   -1   264   +1   -1
+ 144   +1   -1   288   -1   +1
+ 168   +0   +0   312   +1   -1
+ 192   +0   +0   336   +1   -1
+ 216   -1   +1   360   +0   +0
+
+PROFILE KBPS MARGIN VERDICT
+ A1     27.8   +19  YES
+ A7     29.2   +11  YES
+ A5     30.7   +19  YES
+ A6     32.4   +12  YES
+ A2     32.4    +3  THIN
+ A8     34.3   +19  YES
+ A3     36.5    +3  THIN
+ A4     41.7    +3  THIN
+
+A1 LOADER: OK, 2048 BYTES
+```
+
+- **`TONE 720`**: a steady tone of 720 T halves. `HI` and `LO` are how much longer, in T, the high and
+  the low halves came out than the tape wrote, averaged over 128 of each. `OFS` is half their
+  difference: positive means the high halves are longer. This is the offset each loader measures on
+  its pilot and corrects, up to ±40 T for A1, A2 and A7 and less for the others. Good to about ±3 T.
+- **The tone table**: the same for tones of 96 to 360 T. On a good channel every figure is within a
+  few T. Figures that grow apart as the tone gets shorter show the input's filtering. Instead of
+  numbers a line can show `EDGES -n` (n edges lost: the input cannot follow halves that short),
+  `EDGES +n` (extra edges: noise, or a level too low), `NO SYNC` (the section was not found) or
+  `NO END`. On a 128K or +2 the figures read about 1% short, and on a +2A or +3 about 1% long, of the
+  length (the machines' clocks and contention); that is the same for both levels, so `OFS` is not
+  affected.
+- **The profile table**: for each profile, the probe plays 4,096 halves of a known random sequence at
+  that profile's lengths and finds, after the loader's own offset correction, how far the worst half
+  could have moved before the loader would misread it. That is the `MARGIN` in T: `YES` at 10 or more,
+  `THIN` from 0 to 9, `NO` below 0 or if the section did not come through (its status is shown
+  instead).
+- **`A1 LOADER`**: a real 2 KB block in the default profile, loaded by the real loader and checked byte
+  by byte: `OK, 2048 BYTES`, `ERROR n` (the loader's code, as in the table above), or `WRONG BYTES`
+  (the check passed on wrong data, which should never happen).
+- Rows 22 and 23 are left to BASIC's report when the probe returns.
+
+**Choose a profile.** Take the fastest profile with `YES` (the table is in rate order, fastest at the
+bottom). `THIN` loads may work on one run and fail the next; use them only if the probe says `YES` for
+them at a second volume and on a second run. The margin errs low on a very clean channel (a perfect
+signal shows A2, A3 and A4 `THIN` at 3 T where the loader has 12 T): it is fitted to channels that
+wander, where the choice is close. If `A1` itself is not `YES`, check the volume and the
+player's settings first: `OFS` far from 0 or `EDGES` lines on the longer tones point at the level or
+the player, not at the profile. Then build the loader for the profile you chose with
+`python3 dig/gen_loader.py --profile A5` and write the tape with `--profile` (see `digtape.py --help`).
+
+What the probe cannot see: halves shorter than about 88 T (it cannot time them), the spread of
+single halves within its 24 T grid (the profile margins show it; the tone table does not), the W
+profiles, and the difference between a player that runs fast and a Spectrum that runs slow.
