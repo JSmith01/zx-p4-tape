@@ -50,6 +50,49 @@ python3 tools/p4tape.py game.wav ...    # the same tape, for a real cassette
 
 The default build is 1,153 bytes: 441 of them time the edges, and the rest can go anywhere in RAM. It works on the 48K, 128K, +2, +2A, +3 and Pentagon. Tracking, parity and guided rewinds can each be turned off or on. An optional repair mode mends chunks that fail their CRC from their least certain symbols, which helps most against edge jitter (see [docs/integration.md](docs/integration.md#repair)). Programs that don't use sjasmplus can link the binaries that `tools/p4build.py` builds.
 
+## Experiments
+
+Other ways to load faster or more reliably were tried against the same simulated decks, each on its own
+branch with a write-up in `docs/experiments/` there. The ROM loader is the baseline, and P4 as it is on `main`
+the reference.
+
+The deck columns count right loads of a 2 KB block out of 24, with `(n)` after a second pass. ROM and P4
+are the Z80 loaders with P4's 8+1 parity. "Model" rows are the Python model loader, which matches the Z80
+P4 loader row for row. "Z80 demo" rows are minimal one-pass loaders with no chunks, parity or repair, so
+one dropout loses the block: compare them with each other, not with P4. The demo tape is the BASIC loader,
+the screen and the 14 KB show block, whole.
+
+| approach | branch | 2 KB block | demo tape | worn deck | bad deck | pros | cons | outcome |
+|---|---|---|---|---|---|---|---|---|
+| **ROM loader** (baseline) | - | 14.0 s | about 2 min (estimate) | 22/24 | 5/24 (11) | In every Spectrum, nothing to load first. 748 to 830 T of timing margin: loads at 20 us of jitter, where P4 fails. | 1,365 baud. One dropout fails the block, and a retry starts over. Fails at ±30% motor speed. One-byte check. | The baseline. |
+| **P4 570** | `main` | 6.9 s | 71.8 s | 24/24 | 21/24 (24) | 2x the ROM with the treble demand of a 1.5x turbo. Calibrates on every chunk, so speed ±30% and (tracked) 8% wow load. Parity and resume keep every good chunk. | A 1.1 KB loader. Jitter is its weak spot: 15 us loads 1/6 (tracked), 20 us 0/6. 285 T margin, a third of the ROM's. | The format. |
+| **P4 + CRC-aided repair and a sync flywheel** | `experiment/p4-repair-sync` | 6.9 s | 71.8 s | 24/24 | 22/24 (24) | No format change. Jitter 15 us: 6/6 instead of 1/6. The flywheel resyncs after a false sync in the pilot. | +1,243 bytes of code, +2,944 of work area. A wrong repair can pass the CRC, about once in 1,000 failed searches, so it is guarded. No help from 17.5 us of jitter on, little on the bad deck. | Merged: the `P4_REPAIR` option. [p4-repair-sync.md](docs/experiments/p4-repair-sync.md) |
+| **Reed-Solomon in each chunk** (t = 4, model) | `experiment/reed-solomon` | 7.2 s (+4.8%) | - | 24/24 | 20/24 (24) | Mends every chunk damaged only by misread symbols. Jitter 17.5 us: 6/6 (t = 8: 20 us 6/6). The Z80 decoder works: 974 bytes, 24 to 46 ms a damaged chunk with tables. Nothing in the timed part. | A format change. Does not help the bad deck, where most losses are slips and missing frames: 8+1 parity stays. Decoding waits for the end of the block. | Shelved until real decks show whether jitter matters. Decoder built, not in the loader. |
+| **4B5B NRZI**, c = 570 (model) | `experiment/nrz-4b5b` | 5.4 s (-22%) | - | 23/24 (24) | 3/24 (16) | 22% less tape at P4's treble demand. Wider cells (c = 798) beat P4 on jitter: 15 us 6/6. | Read one interval at a time, so comparator offset and droop in long runs (AC coupling) eat the margin: offset 0.9 fails every variant. 8b/10b does better on the bad deck, 9/24 (20). | Not adopted. |
+| ... + J K markers every 4 bytes, placed by time, + repair (model) | `experiment/nrz-4b5b` | 6.3 s (-8%) | - | 24/24 | 16/24 (23) | Within a few points of P4 on the bad deck on 8% less tape. Jitter 15 us 6/6. | A much more complex loader (markers, suspect groups, up to 64 CRC checks a chunk), not written for the Z80. Offset 0.9 still fails. | Not adopted. |
+| ... Z80 demo, c = 1000 | `experiment/nrz-4b5b` | 7.0 s | 82.8 s | 15/24 (24/24 without dropouts) | 0/24 | The simplest loader is easy on the Z80: fixed-time paths and a class table, about 1.2 KB. | Loses a block to any dropout. Fails the bad deck with or without dropouts. Slower than P4 on the demo. | Demo and [video](videos/). |
+| **FM**, window 570 T (model / Z80 demo) | `experiment/fm-manchester` | 7.7 s (+11%) / 6.0 s | 77 s | 24/24 / 22/24 | 13/24 (22) / 10/24 (24/24 without dropouts) | DC-free and self-clocking, with P4's treble demand. The pilot measures the level offset well enough. Simple Z80 code, about 1.8 KB. Manchester behaves the same. | Three decisions for each of P4's at the same margin, so it loses to noise: 15% of chunks lost on the bad deck against P4's 8%, and 0/6 at 15 us of jitter. Slower than P4. At P4's rate (window 499) it fails on treble. | Not adopted. Demo and [video](videos/). |
+| **MFM**, window 285 T, shortest pulse 570 T (model / Z80 demo) | `experiment/fm-manchester` | 3.9 s (-44%) / 3.0 s | 49 s | 24/24 / 18/24 | 0/24 / 0/24 | The fastest cassette option tried: 1.7x P4's raw rate at the same treble demand. Fine on a good deck. | 142 T margin: fails jitter of 10 us. Not DC-free, and its 4-window runs sag: offset 0.9 and the bad deck fail even with decision feedback. Wider windows at P4's rate do not save it. | Not adopted. Demo and [video](videos/). |
+| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | about 0.8 s | 25.4 s | - | - | 27.8 kbps, about 20x the ROM: 32 KB in 9.6 s. One tape for both sample rates. A probe tape measures the real machine and player and picks a profile. | Only for a digital source, not a cassette: no chunks, parity or repair. A 2.6 KB loader. The EAR input's AC coupling is a guess, and it decides how fast is safe: the faster profiles fail at a few tens of hertz. | A separate loader for digital sources. Demo, probe tape and [video](videos/). |
+
+What came out of them:
+
+- **For a cassette, P4's full-period decisions are what matter.** Every code read one interval at a time
+  (NRZ, FM, Manchester, MFM) loses to comparator offset and droop, or makes more decisions for the same
+  bits, and does worse on the bad deck.
+- **Jitter is P4's weak spot, and there are two fixes.** CRC-aided repair (built, no format change) moves
+  the limit from about 12.5 to 15 us. Reed-Solomon in each chunk would reach 17.5 to 20 us, as a format
+  change, if real decks turn out to be jitter-limited.
+- **Without chunks and parity, any format loses the block to a dropout.** That is why every one-pass
+  Z80 demo loses worn-deck blocks that P4 loads.
+- **From a digital player the limits are different:** the sampling grid and the EAR input's coupling, not
+  the tape. There the A1 format is 8 to 10 times P4.
+- Everything is simulation. Real cassettes and players decide between these, starting with the probe
+  tape and a P4 WAV on a real 128K.
+
+The films of the demo loading in the experimental formats that have a demo are collected in [videos/](videos/), with how to
+rebuild them.
+
 ## Repository
 
 | path | contents |
@@ -62,6 +105,7 @@ The default build is 1,153 bytes: 441 of them time the edges, and the rest can g
 | `tools/p4tape.py`, `tools/zxtap.py` | Tape writer (TZX, PZX, WAV), standard blocks and a BASIC tokenizer. |
 | `tools/p4build.py` | Configured binaries with `.inc`, `.h` and `.json` symbol files. |
 | `tools/gen_timing.py` | Derives `src/p4timing.inc` from the T-states of `p4fast.asm`. |
+| `videos/` | Films of the demo loading in the experimental formats, for upload (the `.mov` files are not in git). |
 | `example/` | The demo: a BASIC loader with the demo code packed in a REM line, then a screen and 14 KB in P4. The block holds a short show for the 48K and later: a dancing figure in colour and a two-voice beeper tune (`example/w87/`). |
 | `sim/` | Z80 core with per-model contention, tape-deck model, test harness, `sweep.py` (fault sweep against the ROM). |
 | `tests/` | The test suite. |
