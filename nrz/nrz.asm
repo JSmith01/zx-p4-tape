@@ -21,7 +21,8 @@
 ;             does not match, 4 SPACE was pressed while it looked for the
 ;             pilot. It looks for a pilot until a block loads or fails.
 ;
-; Both turn interrupts off and turn them on before they return. Both must
+; Both turn interrupts off and turn them on before they return. They use
+; BC', DE' and HL', and put HL' back, as BASIC needs after USR. Both must
 ; run from RAM the ULA never contends ($8000-$BFFF on every model), and the
 ; saver must read its data from there or from $C000-$FFFF on a 48K: they
 ; count every T-state between two edges. The loader may write anywhere; a
@@ -149,6 +150,9 @@ TE      EQU NRZ_WORK + 768
 
 save:
     di
+    exx
+    ld (saved_hl2),hl           ; BASIC wants HL' back
+    exx
     push de
     push ix
     call crc16
@@ -234,6 +238,9 @@ slot:
     DELAY CELL + 30 - 127
     xor MIC                     ; 7
     out ($fe),a                 ; 11   the closing 1, a cell after the last
+    exx
+    ld hl,(saved_hl2)
+    exx
     ei
     scf
     ret
@@ -295,6 +302,9 @@ s_phase:    db 0
 
 load:
     di
+    exx
+    ld (saved_hl2),hl           ; BASIC wants HL' back
+    exx
     ld (saved_sp),sp
     ld (dest),ix
     ld (len),de
@@ -566,6 +576,9 @@ finish:
     ld a,(crc+1)
     cp l
     jr nz,.bad
+    exx
+    ld hl,(saved_hl2)
+    exx
     xor a
     scf
     ei
@@ -580,6 +593,9 @@ bad_code:
     ld a,2
 fail:                           ; A: why
     ld sp,(saved_sp)
+    exx
+    ld hl,(saved_hl2)
+    exx
     or a
     ei
     ret
@@ -665,6 +681,7 @@ crc16:
     jr .byte
 
 saved_sp:   dw 0
+saved_hl2:  dw 0
 dest:       dw 0
 len:        dw 0
 phase:      db 0

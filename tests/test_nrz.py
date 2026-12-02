@@ -8,7 +8,10 @@
   3. The demo tape (nrz/make_demo.py) end to end: boot the 48K ROM, type
      LOAD "", play the tape; the ROM loads the BASIC and the code, the code
      loads the screen in NRZ and shows it.
-  4. Save, then load: straight, and through the simulated decks. Every
+  4. The P4 demo with its tape in NRZ (nrz/make_show.py) the same way, as
+     tests/test_example.py runs it: the show plays and the demo returns to
+     BASIC with 0 OK.
+  5. Save, then load: straight, and through the simulated decks. Every
      block must load on the clean and good decks and on the worn deck
      without its dropouts. With them, and on the bad deck, it only reports:
      one block read in one pass cannot get past a dropout (P4 gets past them
@@ -30,7 +33,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'sim'), str(ROOT / 'tools')]
 
-sys.path.insert(0, str(ROOT / 'nrz'))
+sys.path[:0] = [str(ROOT / 'nrz'), str(ROOT / 'tests'), str(ROOT / 'example'), str(ROOT / 'example' / 'w87')]
 import channel                                          # noqa: E402
 import harness                                          # noqa: E402
 from harness import Ear                                 # noqa: E402
@@ -223,6 +226,53 @@ def demo(job):
     return name, ok, f'result {result}, screen {"right" if shown else "wrong"}, {(cpu.t - t0) / 3_500_000:.0f} s of tape'
 
 
+def show_demo(job):
+    """nrz/make_show.py's tape played to the ROM, as test_example.run."""
+    import test_example as tx
+    import make_show
+    deck_name, machine = job
+    name = f'show tape, {deck_name}, {machine}'
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks, scr, data = make_show.build(Path(tmp))
+        sym = {}
+        for line in Path(tmp, 'show.sym').read_text().splitlines():
+            m = re.match(r'(\S+):\s+EQU\s+0x([0-9A-Fa-f]+)', line)
+            if m:
+                sym[m.group(1)] = int(m.group(2), 16)
+    pulses = make_show.tape_pulses(blocks, scr, data)
+    cpu = tx.booted(machine)
+    if cpu is None:
+        return name, False, 'the ROM did not boot'
+    for key in KEYS:
+        cpu.mem[LAST_K] = key
+        cpu.mem[FLAGS] |= 0x20
+        cpu.run(frozenset(), cpu.t + 1)
+        if key != KEYS[-1] and cpu.run(frozenset({WAIT_KEY}), cpu.t + 10_000_000) is None:
+            return name, False, 'the editor did not take the keys'
+    if deck_name == 'clean':
+        edges, first, end = channel.ideal(pulses, clock=channel.CLOCK_48)
+    else:
+        deck = DECKS[deck_name].but(clock=channel.CLOCK_48 if machine == '48k' else channel.CLOCK_128)
+        edges, first, end = channel.play(pulses, deck, seed=5)
+    ear = Ear([e + cpu.t for e in edges], first)
+    shown = [0]
+    cpu.port_in = harness.Space(ear, lambda: shown[0] >= tx.SHOW_FRAMES, cpu.frame)
+    t0 = cpu.t
+    stop = tx.show(cpu, sym, shown, cpu.t + int(end) + 10 * 3_546_900)
+    screen_ok = all(cpu.mem[0x4000 + tx.figure.screen_addr(r, y, c)] == scr[tx.figure.screen_addr(r, y, c)]
+                    and cpu.mem[0x5800 + r * 32 + c] == scr[6144 + r * 32 + c]
+                    for r in range(2, 21) for y in range(8) for c in range(32)
+                    if not (tx.figure.FIG_ROW <= r < tx.figure.FIG_ROW + tx.figure.FIG_H
+                            and tx.figure.FIG_COL <= c < tx.figure.FIG_COL + tx.figure.FIG_W))
+    data_ok = bytes(cpu.mem[0xc000:0xc000 + len(data)]) == data
+    result, report = cpu.mem[sym['result']], cpu.mem[tx.ERR_NR]
+    ok = (stop == tx.MAIN_4 and report == 0xff and result == 0 and screen_ok and data_ok
+          and shown[0] >= tx.SHOW_FRAMES)
+    return name, ok, (f'reported {"0 OK" if stop == tx.MAIN_4 and report == 0xff else (stop, report)}, '
+                      f'result {result}, screen {screen_ok}, data {data_ok}, show {shown[0]} frames, '
+                      f'{(cpu.t - t0) / 3_500_000:.0f} s')
+
+
 DECKS = {'good': channel.GOOD,
          'worn': channel.WORN,
          'worn, no dropouts': channel.WORN.but(dropouts_per_s=0),
@@ -269,6 +319,9 @@ def main():
         print(f'no 48K ROM at {ROM}: the demo tape is not checked')
     with ProcessPoolExecutor() as pool:
         for name, ok, detail in pool.map(demo, demos):
+            print(('ok   ' if ok else 'FAIL ') + name + ': ' + detail)
+            check(ok, name)
+        for name, ok, detail in pool.map(show_demo, demos):
             print(('ok   ' if ok else 'FAIL ') + name + ': ' + detail)
             check(ok, name)
         for deck_name, cell, ok, a in pool.map(trip, jobs):

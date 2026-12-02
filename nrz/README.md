@@ -9,13 +9,22 @@ or repair.
 | `nrz.asm` | `nrz.save` and `nrz.load` |
 | `demo.asm` | loads a screen and shows it; then S saves it, L loads one |
 | `make_demo.py` | builds `build/nrz/nrzdemo.tzx` |
+| `show.asm` | the P4 demo (`example/`) with its screen and 14 KB block in NRZ: animation and music once loaded |
+| `make_show.py` | builds `build/nrz/show/nrzshow.tzx` |
+| `video.py`, `encode_video.swift` | film the show tape on the Z80 core, from power-on to 30 s of the show, as a 1080p50 .mov |
 | `../tools/nrztape.py` | the format in Python: pulses, decoding, TZX |
 | `../tests/test_nrz.py` | the tests |
 
 ```sh
 python3 nrz/make_demo.py          # build/nrz/nrzdemo.tzx: LOAD "" it
+python3 nrz/make_show.py          # build/nrz/show/nrzshow.tzx: the P4 demo, loaded in NRZ
 python3 tests/test_nrz.py         # about 30 s
 ```
+
+The video: `python3 nrz/video.py` films the show tape into `build/nrz/video`. Then
+`swiftc -O nrz/encode_video.swift -o build/nrz/encode_video` and
+`build/nrz/encode_video build/nrz/video build/nrz/nrzshow.mov 96` encode it with macOS's AVFoundation.
+The result is H.264 1080p50 with 48 kHz PCM sound, plus a thumbnail PNG taken at 96 s.
 
 ## The routines
 
