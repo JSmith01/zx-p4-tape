@@ -6,7 +6,8 @@ bi/show.asm.
 
     python3 bi/make_show.py [--code fm|manchester|mfm] [--cell T] [--out DIR]
 
-The defaults are FM at a window of 570 T. Writes OUT/<code><cell>.tzx, and
+The defaults are FM at a window of 570 T. Writes OUT/<code><cell>.tzx and
+.pzx, and
 OUT/show.json with what bi/video.py needs. By default OUT is
 build/bi/<code><cell>.
 """
@@ -95,9 +96,10 @@ def main():
     tape.bi(data, a.code, cell)
     path = out / f'{name(a.code, cell)}.tzx'
     tape.write(path)
+    tape.write_pzx(path.with_suffix('.pzx'))
     secs = sum(tape_pulses(blocks, scr, data, a.code, cell)) / 3_500_000
     info = json.loads((out / 'show.json').read_text())
-    print(f'{path}: code {info["code"]} bytes, {info["packed"]} packed in the REM line, tape {secs:.1f} s')
+    print(f'{path} and .pzx: code {info["code"]} bytes, {info["packed"]} packed in the REM line, tape {secs:.1f} s')
 
 
 if __name__ == '__main__':

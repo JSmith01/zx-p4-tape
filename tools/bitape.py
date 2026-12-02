@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The tape format of bi/bi.asm (FM, Manchester, MFM) in Python: the pulses
-of a block, decoding for tests, and a TZX writer.
+of a block, decoding for tests, and a TZX and PZX writer.
 
     pulses(data, code, cell, pilot=1024)
         every half of a block, in T-states: the pilot, the sync, the data
@@ -22,8 +22,13 @@ middle of a preamble bit 1. For FM it is the boundary before the first bit.
 """
 
 import binascii
+from pathlib import Path
 import struct
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import p4format                                     # noqa: E402
+import p4tape                                       # noqa: E402
 
 CODES = ('fm', 'manchester', 'mfm')
 DEFAULT_CELL = {'fm': 570, 'manchester': 570, 'mfm': 499}
@@ -100,10 +105,11 @@ ROM_PILOT, ROM_SYNC1, ROM_SYNC2, ROM_ZERO, ROM_ONE = 2168, 667, 735, 855, 1710
 
 
 class Tape:
-    """A TZX of ROM blocks and bi blocks."""
+    """A tape of ROM blocks and bi blocks, written as TZX or PZX."""
 
     def __init__(self):
         self.out = bytearray(b'ZXTape!\x1a\x01\x14')
+        self.items = []                 # (pulses, pause in ms), for PZX
 
     def rom(self, block, pause_ms=1000, realtime=False):
         """A standard-speed block. realtime: as a turbo block (0x11) with the
@@ -117,6 +123,7 @@ class Tape:
             self.out += struct.pack('<I', len(block))[:3] + bytes(block)
         else:
             self.out += b'\x10' + struct.pack('<HH', pause_ms, len(block)) + bytes(block)
+        self.items.append((p4format.rom_pulses(bytes(block)), pause_ms))
 
     def bi(self, data, code, cell=None, pilot=1024, pause_ms=1000):
         cell = cell or DEFAULT_CELL[code]
@@ -128,22 +135,44 @@ class Tape:
             self.out += b'\x13' + bytes([len(part)]) + struct.pack(f'<{len(part)}H', *part)
         if pause_ms:
             self.out += b'\x20' + struct.pack('<H', pause_ms)
+        self.items.append((p, pause_ms))
 
     def write(self, path):
         with open(path, 'wb') as f:
             f.write(self.out)
 
+    def write_pzx(self, path):
+        """PZX 1.0, as p4tape.Tape.write_pzx writes it: a PULS block starts
+        low and each pulse toggles the level; a pause takes the level
+        opposite to the last pulse, so that pulse ends in an edge."""
+        out = bytearray(p4tape._pzx_block(b'PZXT', bytes([1, 0])))
+        level, in_pause = None, False
+        for pulses, pause_ms in self.items:
+            if level == 0 and not in_pause:
+                pulses = [0] + pulses
+            out += p4tape._pzx_block(b'PULS', p4tape._pzx_pulses(pulses))
+            level, in_pause = (len(pulses) - 1) % 2, False
+            if pause_ms:
+                level, in_pause = 1 - level, True
+                out += p4tape._pzx_block(b'PAUS', struct.pack('<I', pause_ms * 3500 | level << 31))
+        with open(path, 'wb') as f:
+            f.write(out)
+
 
 def tzx(path, data, code, cell=None, pilot=1024):
-    """A TZX with one block: a pure tone for the pilot, pulse sequences for
-    the rest, and a last pulse so the closing edge is there."""
+    """A TZX (or, for a .pzx path, a PZX) with one block: a pure tone for
+    the pilot, pulse sequences for the rest, and a last pulse so the
+    closing edge is there."""
     t = Tape()
     t.bi(data, code, cell, pilot)
-    t.write(path)
+    if str(path).endswith('.pzx'):
+        t.write_pzx(path)
+    else:
+        t.write(path)
 
 
 if __name__ == '__main__':
     if len(sys.argv) not in (4, 5):
-        sys.exit('usage: bitape.py out.tzx data.bin fm|manchester|mfm [cell]')
+        sys.exit('usage: bitape.py out.tzx|out.pzx data.bin fm|manchester|mfm [cell]')
     tzx(sys.argv[1], open(sys.argv[2], 'rb').read(), sys.argv[3],
         int(sys.argv[4]) if len(sys.argv) == 5 else None)

@@ -2,8 +2,8 @@
 """Tests for the FM, Manchester and MFM demo, bi/bi.asm, on the Z80 core,
 for each of the five options of docs/experiments/fm-manchester.md.
 
-  1. tools/bitape.py decodes what it writes, and its windows are those of
-     sim/linecode.py's model.
+  1. tools/bitape.py decodes what it writes, its windows are those of
+     sim/linecode.py's model, and its PZX reads back as its pulses.
   2. The saver's edges are tools/bitape.py's pulses, to the T-state.
   3. Every path of the loader from an edge back into a sampling loop takes
      40k + 8 T and starts the loop with B = k: at every edge it sees, the
@@ -28,12 +28,13 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'sim'), str(ROOT / 'tools')]
+sys.path[:0] = [str(ROOT / 'sim'), str(ROOT / 'tools'), str(ROOT / 'tests')]
 
 import bitape                                           # noqa: E402
 import channel                                          # noqa: E402
 from harness import Ear                                 # noqa: E402
 import linecode                                         # noqa: E402
+import p4format                                         # noqa: E402
 from z80 import Z80                                     # noqa: E402
 
 SJASMPLUS = Path(os.environ.get('SJASMPLUS', ROOT.parent / 'zx3d' / '.tools' / 'sjasmplus' / 'sjasmplus'))
@@ -143,6 +144,26 @@ def test_format():
             check(gaps <= ({2, 3, 4} if code == 'mfm' else {1, 2}), f'{code}: gaps {sorted(gaps)}')
 
 
+def test_pzx():
+    """A tape of a ROM block and a bi block, written as PZX, reads back as
+    the same pulses and pauses."""
+    import test_p4tape
+    import zxtap
+    with tempfile.TemporaryDirectory() as tmp:
+        for code, cell in OPTIONS:
+            t = bitape.Tape()
+            rom = zxtap.code_blocks('x', 32768, bytes(range(40)))[1]
+            data = bytes(range(256)) * 2
+            t.rom(rom, pause_ms=1000)
+            t.bi(data, code, cell, pause_ms=500)
+            path = Path(tmp, 't.pzx')
+            t.write_pzx(path)
+            events, _ = test_p4tape.read_pzx(path)
+            want = [('pulses', p4format.rom_pulses(rom), 1000),
+                    ('pulses', bitape.pulses(data, code, cell) + [cell], 500)]
+            check(events == want, f'{code} {cell}: PZX pulses and pauses read back as written')
+
+
 def test_save(code, cell, data):
     edges, values, carry = save(data, code, cell)
     check(carry, f'{code} {cell}: save returns carry set')
@@ -220,6 +241,7 @@ def main():
     args = ap.parse_args()
 
     test_format()
+    test_pzx()
     rng = random.Random(1)
     for code, cell in OPTIONS:
         data = bytes([0, 255, 0x55, 0xaa, 1, 0x80]) + rng.randbytes(300)
