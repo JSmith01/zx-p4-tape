@@ -1,6 +1,6 @@
 # Experiment: NRZ line codes (4B5B, 8b/10b) against P4
 
-Status: model only, 1 December 2026; markers, the length check, markers placed by time and a repair search added the same day. Branch `experiment/nrz-4b5b`. Script: `sim/linecode.py`.
+Status: model only, 1 December 2026; markers, the length check, markers placed by time and a repair search added the same day. A minimal Z80 saver and loader, 2 December 2026 (follow-up 3). Branch `experiment/nrz-4b5b`. Script: `sim/linecode.py`; Z80: `nrz/`.
 
 ## The question
 
@@ -130,8 +130,9 @@ against its nominal length:
 
 ## What this does not cover
 
-- No Z80 code. Reading NRZ needs a decision and up to five bits of output after every edge, and a table
-  lookup every 5 or 10 bits, all inside the debounce (about 240 T at c = 570). This was not checked.
+- No Z80 code for the readers measured here. Reading NRZ needs a decision and up to five bits of output
+  after every edge, and a table lookup every 5 or 10 bits, all inside the debounce (about 240 T at c =
+  570). Follow-up 3 has a minimal Z80 saver and loader, at a wider cell.
 - The reader models are simple. A better NRZ reader (decision feedback, a PLL, or adaptive thresholds)
   could do better. This is a fair first test, not the last word.
 - Only the decks in `sim/channel.py`, as everywhere in this repository. None of this has run on a real
@@ -339,12 +340,75 @@ deck on 8 to 15% less tape, at the price of a much more complex loader and with 
 decks the model calls worn or better, the extra speed costs nothing in reliability. Whether that
 trade is worth it still depends on what real decks suffer from.
 
+## Follow-up 3: a minimal Z80 saver and loader
+
+`nrz/nrz.asm` is the simplest 4B5B NRZI saver and loader that works: one block, read in one pass,
+checked by a CRC-16. It has no markers, repair, parity or chunks. It uses a cell of 1000 T by default
+(400 to 1600 assemble), and the loader keeps a bias for each level, measured on the pilot.
+`nrz/make_demo.py` builds a tape: a BASIC loader and the code in the ROM format, then a screen in NRZ.
+The demo shows the screen, and then S saves it and L loads one. See `nrz/README.md`.
+
+### How it reads
+
+- **Time.** The loader samples EAR in a 40 T loop that counts passes in B, like `p4fast.asm`. Every path
+  from an edge back into a loop is padded to 40k + 8 T and starts the loop with B = k. B therefore counts
+  from the edge, whatever the path did in between: deciding a half, shifting its bits, finishing a
+  code word, storing a byte, switching to the CRC. `tests/test_nrz.py` checks this at every edge. On an
+  ideal tape, the time between two edges the loader sees is 40 B + 8 at every edge, at cells of 400,
+  600, 1000 and 1600 T.
+- **Deciding a half costs the same on every path.** A 256-byte table maps B to the entry of a chain of
+  bit steps: 3 zeros then a one for a 4-cell half, down to the one alone. The loader jumps into the chain
+  with `JP (HL)` in 26 T. There is one table for each level. Each is built from the pilot's thresholds at
+  1.5, 2.5, 3.5 and 4.5 cells, shifted by that level's bias. This makes the bias free at run time.
+- **Each bit step is 40 T.** A step shifts the bit into D behind a marker 1. When the marker reaches bit
+  5, a call looks the code word up in a 32-entry table, and every byte is stored. Each of those paths
+  is a multiple of 40 T and adds its passes to B. The longest path, a 4-cell half that finishes a
+  byte, takes 0.69 cell before the loader samples again; the switch to the CRC, once a block, takes
+  0.77 cell.
+- **The saver** emits each cell in exactly 1000 T. It keeps the 10 code bits of the current byte in DE,
+  and two 256-byte tables built at the start give them for the next byte.
+
+About 1.2 KB of code with its aligned page, and 1 KB of tables at `NRZ_WORK`.
+
+### Results
+
+The saver's edges match `tools/nrztape.py` to the T-state. The demo tape loads through the 48K ROM
+on the Z80 core: clean on a 48K, and through the worn deck without dropouts on a 128K. A 2 KB block,
+saved by the Z80 saver and loaded by the Z80 loader through `sim/channel.py`, over 24 seeds:
+
+| cell | tape for 2 KB, s | good | worn | worn, no dropouts | bad | bad, no dropouts |
+|---|---|---|---|---|---|---|
+| 1000 | 7.0 | 24/24 | 15/24 | 24/24 | 0/24 | 0/24 |
+| 800 | 5.6 | 24/24 | 19/24 | 24/24 | 0/24 | 0/24 |
+
+- **The Z80 loader reads as well as the model.** On 12 worn-deck tapes at cell 1000, the model reader
+  of this experiment (`find_pilot` and `read_nrz`, run on the same edges) fails the same 6 tapes as the
+  Z80 loader.
+- **Every failure on the worn deck is a dropout.** With dropouts off, the worn deck loads everything. A
+  block of several seconds, read in one pass with nothing to resynchronise on, meets a dropout about
+  every 3 s on that deck and is lost. P4 survives them with chunks, parity and a second pass, and the
+  repair work above is for the same problem. A shorter block, or the narrower cell (less tape), loses
+  fewer.
+- **The bad deck fails with or without dropouts,** as the measurements above predict for 4B5B without
+  markers and repair (1/24 for c = 798).
+- **The bias for each level does not matter at this cell on the worn deck.** It loads the same tapes
+  with and without it: the 500 T margin covers a 55 T offset. It costs nothing at run time, so it stays.
+- **Speed.** A 2 KB block takes 7.0 s with its pilot at cell 1000 and 5.6 s at cell 800. The ROM format
+  takes about 12 s, and P4 6.9 s with parity.
+
+So the simplest NRZ loader is easy to write on the Z80. Fixed-time paths and a class table give it all
+the time it needs at a cell of 1000 T. It loads anything a good deck plays, but not a block with a
+dropout in it. Getting past dropouts takes the same machinery P4 already has, and the narrow cells
+where NRZ would beat P4 on speed leave much less time after each edge.
+
 ## Reproducing
 
 ```sh
 python3 sim/linecode.py --json build/linecode/results.json   # about 3 minutes on 10 cores
 python3 sim/linecode.py --residue
 python3 sim/linecode.py --groups                               # the marker groups on the bad deck
+python3 tests/test_nrz.py --seeds 24                           # the Z80 saver and loader, about 1 minute
+python3 nrz/make_demo.py                                       # build/nrz/nrzdemo.tzx
 ```
 
 ## Full results

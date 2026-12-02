@@ -9,7 +9,7 @@ export SJASMPLUS ZX0
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes timing test test-quick clean
+.PHONY: all lib example tapes timing test test-quick nrz test-nrz clean
 
 all: lib example
 
@@ -43,6 +43,13 @@ test-quick:
 	$(PYTHON) tests/test_p4save.py --quick
 	$(PYTHON) tests/test_roundtrip.py
 	$(PYTHON) tests/test_build.py
+
+# The NRZ demo (experiment): nrz/README.md.
+nrz:
+	$(PYTHON) nrz/make_demo.py
+
+test-nrz:
+	$(PYTHON) tests/test_nrz.py
 
 clean:
 	rm -rf build
