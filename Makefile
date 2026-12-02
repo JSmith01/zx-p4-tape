@@ -3,13 +3,13 @@ PYTHON ?= python3
 SJASMPLUS ?= $(TOOLS_PATH)/sjasmplus/sjasmplus
 ZESARUX ?= $(TOOLS_PATH)/zesarux/zesarux
 ZX0 ?= $(TOOLS_PATH)/z88dk/bin/z88dk-zx0
-export SJASMPLUS ZX0
+export SJASMPLUS ZX0 TOOLS_PATH
 
 # Default library build for programs that link binaries rather than INCLUDE
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes timing test test-quick clean
+.PHONY: all lib example tapes videos timing test test-quick clean
 
 all: lib example
 
@@ -23,6 +23,16 @@ example:
 # changing the demo or the loader.
 tapes: example
 	cp build/example/p4demo.tzx build/example/p4demo.pzx .
+
+# Films of the demo loading in P4 and, for comparison, in the ROM format, on
+# the Z80 core: 1080p50 movies and thumbnails in videos/. Needs macOS for
+# swiftc and AVFoundation; about 5 minutes.
+videos:
+	$(PYTHON) example/video.py --out build/video/p4
+	$(PYTHON) example/video.py --rom --out build/video/rom
+	swiftc -O example/encode_video.swift -o build/encode_video
+	build/encode_video build/video/p4 videos/p4-570.mov
+	build/encode_video build/video/rom videos/rom.mov
 
 # Only after changing src/p4fast.asm's timing paths: see tools/gen_timing.py.
 timing:

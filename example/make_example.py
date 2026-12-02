@@ -8,6 +8,10 @@ block come from w87/figure.py and w87/notes.py.
 Writes OUT/p4demo.tzx, .pzx and .wav, OUT/p4demo-rom.tap with the tape's
 standard blocks, and OUT/p4demo.json with the payloads' file names for
 tests/test_example.py.
+
+With --rom it builds the baseline instead, into build/example-rom: the same
+demo with the screen and the block as headerless ROM-format blocks, loaded
+by the ROM's LD-BYTES (demo.asm with DEMO_ROM). Its files are romdemo.*.
 """
 
 import argparse
@@ -49,19 +53,9 @@ def block():
     return bytes(data), at_lower, at_upper
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--sjasmplus', default=os.environ.get(
-        'SJASMPLUS', str(ROOT.parent / 'zx3d' / '.tools' / 'sjasmplus' / 'sjasmplus')))
-    p.add_argument('--zx0', default=os.environ.get(
-        'ZX0', str(ROOT.parent / 'zx3d' / '.tools' / 'z88dk' / 'bin' / 'z88dk-zx0')))
-    p.add_argument('--out', default=str(ROOT / 'build' / 'example'))
-    p.add_argument('--profile', default='570', choices=('570', '855', '427'))
-    p.add_argument('--no-track', action='store_true', help='build the loader without wow tracking')
-    p.add_argument('-D', dest='define', action='append', default=[], type=lambda d: '-D' + d,
-                   help='a define for demo.asm, as NAME=VALUE')
-    a = p.parse_args()
-    out = Path(a.out)
+def build(out, sjasmplus, zx0, profile='570', track=True, rom=False, define=()):
+    """Build the demo into OUT and return its p4tape.Tape."""
+    name = 'romdemo' if rom else 'p4demo'
     out.mkdir(parents=True, exist_ok=True)
     scr = figure.backdrop()
     data, at_lower, at_upper = block()
@@ -72,29 +66,52 @@ def main():
                                        f'W87_FRAMES equ ${DATA_AT:04x}\n'
                                        f'W87_LOWER equ ${at_lower:04x}\n'
                                        f'W87_UPPER equ ${at_upper:04x}\n'
-                                       f'P4_PROFILE equ {a.profile}\n'
-                                       f'P4_TRACK equ {0 if a.no_track else 1}\n')
-    subprocess.run([a.sjasmplus, '--nologo', '--msg=war', f'-I{out}', *a.define, f'--raw={out / "demo.bin"}',
+                                       f'P4_PROFILE equ {profile}\n'
+                                       f'P4_TRACK equ {1 if track else 0}\n')
+    define = [*define, '-DDEMO_ROM=1'] if rom else list(define)
+    subprocess.run([sjasmplus, '--nologo', '--msg=war', f'-I{out}', *define, f'--raw={out / "demo.bin"}',
                     f'--sym={out / "demo.sym"}', str(ROOT / 'example' / 'demo.asm')], check=True)
     code = (out / 'demo.bin').read_bytes()
-    subprocess.run([a.zx0, '-f', str(out / 'demo.bin'), str(out / 'demo.zx0')], check=True,
+    subprocess.run([zx0, '-f', str(out / 'demo.bin'), str(out / 'demo.zx0')], check=True,
                    stdout=subprocess.DEVNULL)
-    subprocess.run([a.sjasmplus, '--nologo', '--msg=war', f'-I{out}', f'-DDEMO_LEN={len(code)}',
+    subprocess.run([sjasmplus, '--nologo', '--msg=war', f'-I{out}', f'-DDEMO_LEN={len(code)}',
                     f'--raw={out / "remstub.bin"}', str(ROOT / 'example' / 'remstub.asm')], check=True)
     stub = (out / 'remstub.bin').read_bytes()
     tape = p4tape.Tape()
-    tape.rom_basic('p4demo', BASIC, autostart=2, rem_code={1: stub})
-    zxtap.write_tap(out / 'p4demo-rom.tap', [it.payload for it in tape.items])
-    tape.p4(scr, 1, group=8, profile=a.profile)
-    tape.p4(data, 2, group=8, profile=a.profile)
-    tape.write_tzx(out / 'p4demo.tzx')
-    tape.write_pzx(out / 'p4demo.pzx')
-    tape.write_wav(out / 'p4demo.wav')
-    (out / 'p4demo.json').write_text(json.dumps({'code': 'demo.bin', 'symbols': 'demo.sym',
-                                                 'stub': 'remstub.bin', 'rom_blocks': 'p4demo-rom.tap',
-                                                 'screen': 'screen.scr', 'data': 'data.bin'}) + '\n')
-    print(f'p4demo: code {len(code)} bytes, {len(stub)} packed in the REM line, '
+    tape.rom_basic(name, BASIC, autostart=2, rem_code={1: stub})
+    zxtap.write_tap(out / f'{name}-rom.tap', [it.payload for it in tape.items])
+    if rom:
+        tape.rom(zxtap.data_block(scr))
+        tape.rom(zxtap.data_block(data))
+    else:
+        tape.p4(scr, 1, group=8, profile=profile)
+        tape.p4(data, 2, group=8, profile=profile)
+    tape.write_tzx(out / f'{name}.tzx')
+    tape.write_pzx(out / f'{name}.pzx')
+    tape.write_wav(out / f'{name}.wav')
+    (out / f'{name}.json').write_text(json.dumps({'code': 'demo.bin', 'symbols': 'demo.sym',
+                                                  'stub': 'remstub.bin', 'rom_blocks': f'{name}-rom.tap',
+                                                  'screen': 'screen.scr', 'data': 'data.bin'}) + '\n')
+    print(f'{name}: code {len(code)} bytes, {len(stub)} packed in the REM line, '
           f'tape {tape.duration():.1f} s -> {out}')
+    return tape
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument('--sjasmplus', default=os.environ.get(
+        'SJASMPLUS', str(ROOT.parent / 'zx3d' / '.tools' / 'sjasmplus' / 'sjasmplus')))
+    p.add_argument('--zx0', default=os.environ.get(
+        'ZX0', str(ROOT.parent / 'zx3d' / '.tools' / 'z88dk' / 'bin' / 'z88dk-zx0')))
+    p.add_argument('--out', help='build/example, or build/example-rom with --rom')
+    p.add_argument('--profile', default='570', choices=('570', '855', '427'))
+    p.add_argument('--no-track', action='store_true', help='build the loader without wow tracking')
+    p.add_argument('--rom', action='store_true', help='the baseline: screen and block in the ROM format')
+    p.add_argument('-D', dest='define', action='append', default=[], type=lambda d: '-D' + d,
+                   help='a define for demo.asm, as NAME=VALUE')
+    a = p.parse_args()
+    out = Path(a.out or ROOT / 'build' / ('example-rom' if a.rom else 'example'))
+    build(out, a.sjasmplus, a.zx0, a.profile, not a.no_track, a.rom, a.define)
 
 
 if __name__ == '__main__':

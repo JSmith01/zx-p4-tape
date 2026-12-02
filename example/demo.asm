@@ -3,6 +3,10 @@
 ; (w87/play.asm) until a key is pressed. It reaches the tape packed in the
 ; BASIC loader's REM line, and remstub.asm unpacks it here.
 ;
+; With DEMO_ROM defined it is the baseline instead: the same demo, loading the
+; screen and the block as headerless ROM-format blocks through the ROM's own
+; LD-BYTES, with no P4 code at all.
+;
 ; Memory: this code and the loader at $8000, parity buffers $A000-$AFFF,
 ; the loader's work area $B000-$B4FF, the block at $C000. Once the block is
 ; in, play.asm takes the buffers and the work area for its own tables.
@@ -10,7 +14,9 @@
 P4_WORK          equ $b000
 P4_PARBUF        equ $a000
 P4_PARBUF_GROUPS equ 16
+    IFNDEF DEMO_ROM
 P4_HOOK          equ hook
+    ENDIF
 
     INCLUDE "demo-data.inc"         ; EXPECTED_SUM, DATA_LEN, P4_PROFILE, W87_*
 
@@ -21,6 +27,7 @@ GROUP       equ 8                   ; the tape has a parity chunk after every 8
 
 CHAN_OPEN   equ $1601               ; ROM: open channel A (2: the upper screen)
 CLS         equ $0d6b
+LD_BYTES    equ $0556               ; ROM: load a block, A = flag, carry set
 
     org $8000
 
@@ -91,6 +98,27 @@ start:
     call print
     ret
 
+    IFDEF DEMO_ROM
+; Load the headerless ROM block IX/DE (flag $FF) with the ROM's loader. A bad
+; block can only be read again from its start: ask for a rewind and wait for
+; it. BREAK stops it from inside the ROM, with report D. Carry: loaded.
+load_block:
+    ld (args_ix),ix
+    ld (args_de),de
+.again:
+    ld ix,(args_ix)
+    ld de,(args_de)
+    ld a,$ff
+    scf
+    call LD_BYTES
+    ret c
+    ld a,2
+    call CHAN_OPEN
+    ld hl,msg_rewind
+    call print
+    jr .again
+
+    ELSE
 ; Load the block IX/DE/A/C; on a failed pass ask for a rewind and resume.
 ; Carry: loaded. No carry: stopped with BREAK.
 load_block:
@@ -136,6 +164,7 @@ hook:
     rra
     ccf
     ret
+    ENDIF
 
 ; Print the string at HL, ended by $ff, through channel 2.
 print:
@@ -146,7 +175,11 @@ print:
     inc hl
     jr print
 
+    IFDEF DEMO_ROM
+msg_title:  db 22, 0, 0, "ROM tape demo", 13, "Loading a screen and 14K...", 13, $ff
+    ELSE
 msg_title:  db 22, 0, 0, "P4 tape demo", 13, "Loading a screen and 14K...", 13, $ff
+    ENDIF
 msg_rewind: db 22, 21, 0, "Rewind a little and press PLAY", $ff
 msg_ok:     db 22, 21, 0, "Loaded, checksum OK.          ", $ff
 msg_sum:    db 22, 21, 0, "Loaded, but checksum BAD.     ", $ff
@@ -159,8 +192,10 @@ args_c:     db 0
 result:     db $ff                  ; for tests: 0 ok, 1 bad sum, 2 stopped
 expected_sum: dw EXPECTED_SUM       ; from demo-data.inc, written by make_example.py
 
+    IFNDEF DEMO_ROM
     INCLUDE "../src/p4fast.asm"
     INCLUDE "../src/p4load.asm"
+    ENDIF
     INCLUDE "w87/play.asm"
 demo_end:
     ASSERT demo_end <= P4_PARBUF

@@ -64,7 +64,7 @@ the screen and the 14 KB show block, whole.
 
 | approach | branch | 2 KB block | demo tape | worn deck | bad deck | pros | cons | outcome |
 |---|---|---|---|---|---|---|---|---|
-| **ROM loader** (baseline) | - | 14.0 s | about 2 min (estimate) | 22/24 | 5/24 (11) | In every Spectrum, nothing to load first. 748 to 830 T of timing margin: loads at 20 us of jitter, where P4 fails. | 1,365 baud. One dropout fails the block, and a retry starts over. Fails at ±30% motor speed. One-byte check. | The baseline. |
+| **ROM loader** (baseline) | - | 14.0 s | 118.0 s | 22/24 | 5/24 (11) | In every Spectrum, nothing to load first. 748 to 830 T of timing margin: loads at 20 us of jitter, where P4 fails. | 1,365 baud. One dropout fails the block, and a retry starts over. Fails at ±30% motor speed. One-byte check. | The baseline. |
 | **P4 570** | `main` | 6.9 s | 71.8 s | 24/24 | 21/24 (24) | 2x the ROM with the treble demand of a 1.5x turbo. Calibrates on every chunk, so speed ±30% and (tracked) 8% wow load. Parity and resume keep every good chunk. | A 1.1 KB loader. Jitter is its weak spot: 15 us loads 1/6 (tracked), 20 us 0/6. 285 T margin, a third of the ROM's. | The format. |
 | **P4 + CRC-aided repair and a sync flywheel** | `experiment/p4-repair-sync` | 6.9 s | 71.8 s | 24/24 | 22/24 (24) | No format change. Jitter 15 us: 6/6 instead of 1/6. The flywheel resyncs after a false sync in the pilot. | +1,243 bytes of code, +2,944 of work area. A wrong repair can pass the CRC, about once in 1,000 failed searches, so it is guarded. No help from 17.5 us of jitter on, little on the bad deck. | Merged: the `P4_REPAIR` option. [p4-repair-sync.md](docs/experiments/p4-repair-sync.md) |
 | **Reed-Solomon in each chunk** (t = 4, model) | `experiment/reed-solomon` | 7.2 s (+4.8%) | - | 24/24 | 20/24 (24) | Mends every chunk damaged only by misread symbols. Jitter 17.5 us: 6/6 (t = 8: 20 us 6/6). The Z80 decoder works: 974 bytes, 24 to 46 ms a damaged chunk with tables. Nothing in the timed part. | A format change. Does not help the bad deck, where most losses are slips and missing frames: 8+1 parity stays. Decoding waits for the end of the block. | Shelved until real decks show whether jitter matters. Decoder built, not in the loader. |
@@ -90,8 +90,8 @@ What came out of them:
 - Everything is simulation. Real cassettes and players decide between these, starting with the probe
   tape and a P4 WAV on a real 128K.
 
-The films of the demo loading in the experimental formats that have a demo are collected in [videos/](videos/), with how to
-rebuild them.
+Films of the demo loading in P4, in the ROM format and in the experimental formats that have a demo
+are collected in [videos/](videos/), with how to rebuild them.
 
 ## Repository
 
@@ -105,8 +105,8 @@ rebuild them.
 | `tools/p4tape.py`, `tools/zxtap.py` | Tape writer (TZX, PZX, WAV), standard blocks and a BASIC tokenizer. |
 | `tools/p4build.py` | Configured binaries with `.inc`, `.h` and `.json` symbol files. |
 | `tools/gen_timing.py` | Derives `src/p4timing.inc` from the T-states of `p4fast.asm`. |
-| `videos/` | Films of the demo loading in the experimental formats, for upload (the `.mov` files are not in git). |
-| `example/` | The demo: a BASIC loader with the demo code packed in a REM line, then a screen and 14 KB in P4. The block holds a short show for the 48K and later: a dancing figure in colour and a two-voice beeper tune (`example/w87/`). |
+| `videos/` | Films of the demo loading in P4, the ROM format and the experimental formats, for upload (the `.mov` files are not in git). |
+| `example/` | The demo: a BASIC loader with the demo code packed in a REM line, then a screen and 14 KB in P4. The block holds a short show for the 48K and later: a dancing figure in colour and a two-voice beeper tune (`example/w87/`). `make_example.py --rom` builds the same demo in the ROM format, as a baseline, and `video.py` films either. |
 | `sim/` | Z80 core with per-model contention, tape-deck model, test harness, `sweep.py` (fault sweep against the ROM). |
 | `tests/` | The test suite. |
 
@@ -118,6 +118,7 @@ You need python3, sjasmplus and, for the demo, the ZX0 compressor (`z88dk-zx0` f
 make            # build/p4.bin and friends, and the demo tape in build/example/
 make test       # everything, about 15 minutes on 10 cores
 make test-quick # tape writer, saver, round trips, builder: about 2 minutes
+make videos     # films of the demo loading in P4 and in the ROM format (macOS)
 ```
 
 The demo tape is `build/example/p4demo.tzx`, also written as `.pzx` and `.wav`. Built copies are kept at the top of the repository, [p4demo.tzx](p4demo.tzx) and [p4demo.pzx](p4demo.pzx), to load in an emulator without building anything; `make tapes` rebuilds and refreshes them.
