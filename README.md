@@ -77,7 +77,7 @@ code is laid out around it. Reed-Solomon's figures are estimates for a loader no
 | ... Z80 demo, c = 1000 | `experiment/nrz-4b5b` | 2.80 / 2.73 | 82.8 s, [video](https://youtu.be/GICGGUmvOkk), [TZX](tapes/nrz-4b5b-c1000.tzx), [PZX](tapes/nrz-4b5b-c1000.pzx) | 832, and alignment to a page | 512 |
 | **FM**, window 570 T (Z80 demo) | `experiment/fm-manchester` | 3.07 / 3.02 | 77 s, [video](https://youtu.be/fP78RxtB6g4), [TZX](tapes/fm-h570.tzx), [PZX](tapes/fm-h570.pzx) | 783, and alignment to a page | 512 |
 | **MFM**, window 285 T, shortest pulse 570 T (Z80 demo) | `experiment/fm-manchester` | 6.14 / 6.05 | 49 s, [video](https://youtu.be/roYs1J7nXws), [TZX](tapes/mfm-285.tzx), [PZX](tapes/mfm-285.pzx) | 889, and alignment to a page | 512 |
-| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | 27.8 / 26.6 | 25.4 s, [video](https://youtu.be/SLTfh1InJJY), [TZX](tapes/digital-a1.tzx), [PZX](tapes/digital-a1.pzx) | 2,652 (744 packed, unpacker included) | none, the stack only |
+| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | 27.8 / 26.6 | 24.5 s (25.4 s as filmed), [video](https://youtu.be/SLTfh1InJJY), [TZX](tapes/digital-a1.tzx), [PZX](tapes/digital-a1.pzx) | 828 (584 packed, unpacker included) | none, the stack only |
 
 **Reliability.** The deck columns count right loads of a 2 KB block out of 24, with `(n)` after a
 second pass. ROM and P4 are the Z80 loaders with P4's 8+1 parity. "Model" rows are the Python model
@@ -106,7 +106,7 @@ and the NRZ Z80 demo, never put through the faults, its decks alone.
 | ... Z80 demo, c = 1000 | 48.0 s | **31** (decks only) | 15/24 (24/24 without dropouts) | 0/24 | not swept. Any dropout loses the block; the bad deck fails without dropouts too | The simplest loader is easy on the Z80: fixed-time paths and a class table. | Loses a block to any dropout. Fails the bad deck with or without dropouts. Slower than P4 on the demo. |
 | **FM**, window 570 T (model / Z80 demo) | 43.4 s | **84** (model) | 24/24 / 22/24 | 13/24 (22) / 10/24 (24/24 without dropouts) | model: speed ✓, wow ✓, jitter 15 us ✗ 0/6, jitter 20 us ✗ 0/6, treble ✓, offset ✓, dropouts ✓ 5/6 (6). The Z80 demo was not swept | DC-free and self-clocking, with P4's treble demand. The pilot measures the level offset well enough. Simple Z80 code. Manchester behaves the same. | Three decisions for each of P4's at the same margin, so it loses to noise: 15% of chunks lost on the bad deck against P4's 8%, and 0/6 at 15 us of jitter. With P4's chunks and parity it is slower than P4: 55.2 s for 16 KB. At P4's rate (window 499) it fails on treble. |
 | **MFM**, window 285 T, shortest pulse 570 T (model / Z80 demo) | 21.7 s | **46** (model) | 24/24 / 18/24 | 0/24 / 0/24 | model: speed ✓, wow ✓, jitter 15 us ✗ 0/6 (10 us too), jitter 20 us ✗ 0/6, treble ✗ 0/6, offset ✗ 0/6, dropouts ✓ 5/6 (6). The Z80 demo was not swept | The fastest cassette option tried: 1.7x P4's raw rate at the same treble demand. Fine on a good deck. | 142 T margin: fails jitter of 10 us. Not DC-free, and its 4-window runs sag: offset 0.9 and the bad deck fail even with decision feedback. Wider windows at P4's rate do not save it. |
-| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | 4.9 s | - | - | - | not a cassette format, so not swept. In the player model it keeps 5 T or more of margin up to an offset of 0.3 and 100 Hz of EAR coupling, and fails at 0.5 or 400 Hz. No redundancy: any glitch loses the block | 27.8 kbps, about 20x the ROM: 32 KB in 9.6 s. One tape for both sample rates. A probe tape measures the real machine and player and picks a profile. | Only for a digital source, not a cassette: no chunks, parity or repair. A 2.6 KB loader. The EAR input's AC coupling is a guess, and it decides how fast is safe: the faster profiles fail at a few tens of hertz. |
+| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | 4.9 s | - | - | - | not a cassette format, so not swept. In the player model it keeps 5 T or more of margin up to an offset of 0.3 and 100 Hz of EAR coupling, and fails at 0.5 or 400 Hz. No redundancy: any glitch loses the block | 27.8 kbps, about 20x the ROM: 32 KB in 9.6 s. One tape for both sample rates. A probe tape measures the real machine and player and picks a profile. | Only for a digital source, not a cassette: no chunks, parity or repair. An 828-byte loader, 584 packed. The EAR input's AC coupling is a guess, and it decides how fast is safe: the faster profiles fail at a few tens of hertz. |
 
 What came out of them:
 
@@ -129,7 +129,9 @@ What came out of them:
 to `LOAD ""` in an emulator that plays pulses at their exact lengths, such as Fuse (see
 [docs/integration.md](docs/integration.md)). They are built from the branches; P4's are at the top of
 the repository, the rest in `tapes/`. A1 is meant for a CD or a lossless player, as a WAV that its branch
-builds (`make dig-show`); its TZX and PZX show it in an emulator.
+builds (`make dig-show`); its TZX and PZX show it in an emulator. They and its video are of the A1
+loader as first built (2,652 bytes, 744 packed). It now shares its samples in two tails and is 828
+bytes, 584 packed, which takes the tape to 24.5 s; it reads every half as before.
 
 | format | tape | video | tape files |
 |---|---|---|---|
