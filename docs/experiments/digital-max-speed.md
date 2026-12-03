@@ -222,22 +222,34 @@ Steps 1 to 4 of the plan, and the probe tape from step 5 ([its own section](#the
 
 ### How the loader came out
 
-- **Sixteen data chains, not eight**, plus the sync chains. A chain is unrolled through every sample a
-  symbol can need, to `h + 3.5 D`: 14 samples for A1, 9 for A3. Each set has the four positions of a
-  byte, and position 0 has five variants (the first, with nothing to store yet; after each check byte,
-  which goes to scratch, the second then loading the destination; every data byte; the last).
+- **Sixteen heads and two tails, not eight chains.** A chain is unrolled through every sample a symbol
+  can need, to `h + 3.5 D`: 14 samples for A1, 9 for A3. Each set has the four positions of a byte, and
+  position 0 has five variants (the first, with nothing to store yet; after each check byte, which only
+  goes into the sums, the second then loading the destination; every data byte; the last). As first
+  built, each of these sixteen heads had its own chain of samples, and so did the sync, in 2.6 KB. But
+  the samples of every chain of one level are the same; only what a chain adds where the symbol goes up
+  differs (64, 16, 4 or 1, by position). So now each head ends with `jp (ix)` or `jp (iy)` (8 T) into one
+  of two tails, one for each level, and a tail's first sample shifts A left by two bits (`add a,a`
+  twice, 8 T, in place of its 7 T `add a,n`) before the samples add 1 where the symbol goes up: A
+  becomes `4 A + k`. The sync code waits a fixed time after sync_a and enters the tail of sync_b's
+  level, so sync_b is timed by the same samples as the data.
 - **The byte handler is split over the heads of three chains.** Samples must start by `h - 4` T after
   the edge, or a symbol 0 is seen late and its lag carries into the next decision. After the 11 T `ret`,
-  the offset slide and the 19 T of the first sample, that leaves 70 T for A1 and 54 T for A3. The whole
-  handler (store, sums, count) is 109 T, and every T it takes is a T of slide lost. So chain 0's head
-  stores the byte (35 T with `ld sp`), chain 1's adds it to the two sums (32 T, in the alternate
-  registers), chain 2's counts bytes (42 T on every path), and chain 3's does nothing.
+  the 8 T jump, the offset slide and the 20 T of the first sample, that leaves 41 T for A1 and A3. The
+  whole handler (store, sums, count) is about 95 T, and every T it takes is a T of slide lost. So head
+  0 stores the byte (31 T with `ld sp`), head 1 adds it to the two sums (32 T, in the alternate
+  registers), head 2 counts bytes (32 T on the last byte, 27 on every 256th, 16 on the others), and head
+  3 does nothing. Every head is padded to the same length, 41 T for A1, since they share the tails;
+  `ld r,a` (9 T) pads the lengths that NOPs, `cp 0` and jumps cannot.
 - **Thresholds** are constants: `θ_k = h + (k - 0.5) D - 12`, on a multiple of 8, computed at the
   middle of the 48K and 128K clocks. Centring costs at most 2 T a decision.
-- **The offset correction** is a slide of `4V` NOPs at the head of every chain. From the pilot the loader
-  finds `v`, the offset in 8 T steps, and patches the chain lists so that one polarity enters `2v` NOPs
-  later and the other `2v` earlier. `V` is the largest slide that still lets every chain place its first
-  sample in time: 5 (±40 T) for A1, A2 and A7, 4 for A3, 2 for A5 and A6, and 1 for A4 and A8.
+- **The offset correction** is a slide of `4V` NOPs at the start of each tail. From the pilot the loader
+  finds `v`, the offset in 8 T steps, and points IX and IY into the slides so that one level enters `2v`
+  NOPs later and the other `2v` earlier. (As first built, every chain had its own slide and the loader
+  patched 30 list entries.) `V` is the largest slide that still lets every head place its first sample
+  in time: 5 (±40 T) for A1, A2 and A7, 4 for A3, 2 for A5 and A6, and 1 for A4. A8 has no slide that
+  lets its heads in time; it takes 2, with every first sample at 96 T, where symbol 0 ends. As first
+  built it took 1, with the three lightest heads in time and the others at 96 T.
 - **The offset measurement** counts each pilot half with a 40 T loop and sums high counts minus low
   counts over 256 halves. Over 128 halves, as first built, contention left the count a step out (8 T)
   on a perfect signal in about 1 load in 6 on the 48K and the 128K (never on the +3). Over 256 it was
@@ -245,7 +257,9 @@ Steps 1 to 4 of the plan, and the probe tape from step 5 ([its own section](#the
 - **The check** is the Fletcher pair of 8-bit sums, mod 256, with the two check bytes first and chosen
   so both sums end at zero. The loader checks the length by the terminator: an edge where the end
   should be is code 5, a half too long before it is code 4.
-- **Size**: 2.0 KB (A4) to 2.7 KB (W44); A1 is 2,655 bytes. It must sit in `$8000-$BFFF`.
+- **Size**: 746 bytes (A4) to 836 (W44); A1 is 828 bytes, against 2,652 as first built. It must sit
+  in `$8000-$BFFF`. Every profile but A8 samples at exactly the times it did as first built, with the
+  same slide, so it reads every half as before.
 
 ## Method
 
@@ -351,6 +365,10 @@ The offset rows' own ranges are mostly the offset itself, which the correction t
 
 Worst margin in T over six loads (three seeds, two machines) at each point; **n/6** where n loads
 failed. `V` is the slide (±8V T of offset correction). A selection; the full table is at the end.
+These sweeps ran on the loader as first built, with sixteen chains. The two-tail loader samples at the
+same times (A8 aside), but its shorter sync puts the data at other frame phases, so a re-run moves single
+points by a few T either way. With two seeds, A1 failed 7 of its 232 loads both ways, and A8 75 as first
+built and 63 with two tails.
 
 | profile | kHz | kbps | V | base | offset 0.3 | offset 0.5 | hyst. 0.4 | level 0.25 | no EAR coupling | coupling 200 Hz | coupling 400 Hz | low-pass 10 kHz | low-pass 7 kHz | clock −1% | clock +1% | mild | middling | harsh |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -426,16 +444,18 @@ real data loads faster.
 - **Steps that are multiples of 24 T are worth more than their size.** A5 (D = 72) does better than A7
   (D = 64) although A7's pulses are longer; with D = 64 the sampling phase moves from half to half.
 - **The offset correction works within its range.** The pilot predicts the data's offset to 2 T. The
-  range is the slide: ±40 T for A1, ±16 T for A5 (which is why A5 fails at offset 0.3), ±8 T for A8.
+  range is the slide: ±40 T for A1, ±16 T for A5 (which is why A5 fails at offset 0.3), ±8 T for A8
+  (±16 T with the two tails).
 - **The next profile up, if the probe tape shows a small offset and a low EAR coupling, is A5:** 10%
   faster than A1 (8.8 s for 32 KB), 11 T at the base, but only ±16 T of offset correction.
 
 ## Where the outline was wrong
 
-- **"Eight chains are about 500 bytes."** Sixteen chains plus sync chains, 2.0 to 2.7 KB; A1 is 2.6 KB.
-  A chain has to be unrolled to the longest symbol, and position 0 needs five variants.
+- **"Eight chains are about 500 bytes."** As first built, sixteen chains plus sync chains, 2.0 to 2.7 KB;
+  A1 was 2.6 KB. A chain has to be unrolled to the longest symbol, and position 0 needs five variants.
+  With the samples in two tails it is 0.75 to 0.84 KB, A1 828 bytes.
 - **"The byte handler, about 45 T, inside the next pulse's first samples."** It does not fit in one
-  head: samples must start by `h - 4`. It is split over three chain heads (35, 32 and 42 T).
+  head: samples must start by `h - 4`. It is split over three heads (31, 32 and 32 T at most).
 - **"Offset correction in 4 T steps."** Every path between `IN`s must stay a multiple of 8 T, so the
   steps are 8 T, and the residual after correction is up to 4 T plus the measurement's error.
 - **"Edge jitter well under 1 T if the wave is rendered band-limited."** Only once the writer cancels
@@ -754,36 +774,43 @@ The burst rows use the `sync` correction. The three corrections compared:
 
 The ROM stage is the loader loaded at ROM speed: a BASIC program whose line 1 REM holds the loader (as the
 probe tape does), one header and one data block with `tools/p4tape.py`'s pilots and a 1 s pause after
-each. It comes to 9.3 s plus 5.3 ms a byte. **For the A1 loader (2,656 bytes) it is 23.2 s**, against
-14.4 s for a 48 KB payload; the brief's 24 s was close. The earlier load times above leave it out. A
+each. It comes to 9.3 s plus 5.3 ms a byte. **For the A1 loader as first built (2,656 bytes with the
+test stub) it was 23.2 s**, against 14.4 s for a 48 KB payload; the brief's 24 s was close. With the
+samples in two tails (832 bytes) it is 13.9 s. The earlier load times above leave it out. A
 separate CODE block after a BASIC loader would add a second header, about 5 s more.
 
-**The loader packs well.** ZX0 (`z88dk-zx0`) takes the A1 loader from 2,656 to 664 bytes, a quarter.
-Its chains are the same few instructions over and over. A5 packs to 659 bytes and A3 to 644. On tape that
-is 664 bytes, plus the 68-byte `example/zx0/dzx0_standard.asm` and a 12-byte stub (`ld hl,packed;
-ld de,$8000; call dzx0; jp $8000`), all in the REM line: 744 bytes. Unpacking to `$8000` takes
-120,902 T, 0.035 s, measured on the Z80 core, which checks the bytes against the loader.
+**The loader packs well.** ZX0 (`z88dk-zx0`) took the first-built A1 loader from 2,656 to 664 bytes, a
+quarter: its chains were the same few instructions over and over. The two-tail loader has much less
+repetition left to remove, and packs from 832 to 504 bytes (A5 to 506, A3 to 503). On tape that is 504
+bytes, plus the 68-byte `example/zx0/dzx0_standard.asm` and a 12-byte stub (`ld hl,packed;
+ld de,$8000; call dzx0; jp $8000`), all in the REM line: 584 bytes, against 744 as first built.
+Unpacking to `$8000` takes 60,449 T, 0.017 s, measured on the Z80 core, which checks the bytes against
+the loader.
 
 Loader sizes: A1 as built and packed; the others are the estimates from the sketches below.
 
 | scheme | loader | ROM stage | 8 KB | 32 KB | 48 KB |
 |---|---|---|---|---|---|
-| A1 chain loader, as built | 2,656 B | 23.2 s | 25.8 s | 32.9 s | 37.6 s |
-| **A1 chain loader, ZX0-packed** | 744 B | 13.5 s | **16.1 s** | **23.2 s** | **27.9 s** |
-| run-length NRZ chain reader, RL120k4 | about 5,500 B | 38.2 s | 40.9 s | 48.1 s | 52.9 s |
-| byte-burst reader, B144x4 (19.4 kbps) | about 400 B | 11.4 s | 15.0 s | 25.1 s | 31.9 s |
-| byte-burst reader, B144x8 (21.6 kbps) | about 400 B | 11.4 s | 14.7 s | 23.8 s | 29.9 s |
-| two stages: burst reader, then the A1 loader through it at 19.4 kbps, then the payload in A1 | about 400 B | 11.4 s | 15.8 s | 22.9 s | 27.6 s |
-| two stages, with the A1 loader ZX0-packed through the burst reader | about 400 B | 11.4 s | 15.0 s | 22.1 s | 26.8 s |
-| A1 with its chains generated at start-up (paper) | about 1,100 B | 15.1 s | 17.7 s | 24.8 s | 29.5 s |
+| A1 chain loader, as first built | 2,656 B | 23.2 s | 25.8 s | 32.9 s | 37.6 s |
+| A1 chain loader as first built, ZX0-packed | 744 B | 13.5 s | 16.1 s | 23.2 s | 27.9 s |
+| A1 loader with two tails | 832 B | 13.9 s | 16.5 s | 23.5 s | 28.3 s |
+| **A1 loader with two tails, ZX0-packed** | 584 B | 12.7 s | **15.3 s** | **22.3 s** | **27.0 s** |
+| run-length NRZ chain reader, RL120k4 | about 5,500 B | 39.8 s | 42.4 s | 49.7 s | 54.5 s |
+| byte-burst reader, B144x4 (19.4 kbps) | about 400 B | 11.5 s | 15.1 s | 25.2 s | 32.0 s |
+| byte-burst reader, B144x8 (21.6 kbps) | about 400 B | 11.5 s | 14.8 s | 23.9 s | 30.0 s |
+| two stages: burst reader, then the A1 loader through it at 19.4 kbps, then the payload in A1 | about 400 B | 11.5 s | 15.2 s | 22.3 s | 27.0 s |
+| two stages, with the A1 loader ZX0-packed through the burst reader | about 400 B | 11.5 s | 15.1 s | 22.1 s | 26.8 s |
 
 The ROM-stage times use the bytes as they are (a 1 bit takes twice as long as a 0 at ROM speed): the
-packed loader's own bytes, and the A1 loader's bytes for the estimated sizes.
+packed loader's own bytes, and the two-tail A1 loader's bytes for the estimated sizes. (Starting with
+the first-built loader's bytes, the estimates came 0.1 to 1.6 s shorter.) The paper design that
+generated A1's chains at start-up, about 1,100 bytes, is gone from the table: the two-tail loader is
+smaller as it stands.
 
 The loader's size matters more than the tape rate. A kilobyte at ROM speed takes 5.3 s, as long as 18 KB
-takes in A1. **Packing the A1 loader takes 9.7 s off every size** and needs no new code: the loader
-exists and is tested. The two-stage load with a burst reader beats it by 0.3 s, or by 1.1 s if the A1
-loader is packed as well. That is not worth a new reader. (The burst reader carries only A1's loader, in
+takes in A1. **The two tails take 9.3 s off every size, and packing 1.2 s more**; neither needs new
+code at load time. The two-stage load with a burst reader now ties with the packed loader, or beats it
+by 0.2 s if the A1 loader is packed as well. That is not worth a new reader. (The burst reader carries only A1's loader, in
 B144x4, which has 8 to 11 T at A1's worst points; the payload keeps A1's margins either way.)
 
 ### Sketches of the Z80 readers (not built)
@@ -846,19 +873,20 @@ B144x4, which has 8 to 11 T at A1's worst points; the payload keeps A1's margins
   the burst's reference by the sync edge's polarity does (27 to 31 T against 10 to 15 at offset 0.3).
 - **Droop**: as expected, a few T over 8 cells at 50 Hz. Stuffing under 2% holds for k >= 6.
 - **The burst reader's size**: about 400 bytes with the correction, not 200 to 300.
-- **The A1 ROM stage**: 23.2 s, close to the 24 s given.
+- **The A1 ROM stage**: 23.2 s as first built, close to the 24 s given; 13.9 s with the two tails.
 
 ### Recommendation
 
 - **Do not write a run-length NRZ reader.** In the model it does not beat A1 at A1's own points, its fast
   cells fail in the writer, and its loader would cost 15 s or more at ROM speed.
-- **Pack the A1 loader with ZX0.** It goes on tape as 744 bytes with its unpacker and takes 13.5 s at ROM
-  speed instead of 23.2 s: 23.2 s for 32 KB and 27.9 s for 48 KB in all, against 32.9 and 37.6 s now. It
-  needs no new reader, only the packer and the unpacker the repository already has.
-- **Do not write the byte-burst reader for now.** As a first stage it would save another 0.3 to 1.1 s a
-  load at the cost of a new, untested 400-byte reader. Alone it is faster only for small payloads (8 KB in
-  14.7 s against 16.1 s), and its 144 T cells carry 19 to 22 kbps.
-- **Generating A1's chains at start-up** (about 1,100 bytes, on paper) loses to packing (744 bytes).
+- **Share the samples, then pack with ZX0.** With its sixteen heads running into two tails and packed,
+  the A1 loader goes on tape as 584 bytes with its unpacker and takes 12.7 s at ROM speed instead of
+  23.2 s: 22.3 s for 32 KB and 27.0 s for 48 KB in all, against 32.9 and 37.6 s as first built, and 23.2
+  and 27.9 s for the first-built loader packed. It reads every half as before; it needs no new reader,
+  only the packer and the unpacker the repository already has.
+- **Do not write the byte-burst reader for now.** As a first stage it would save at most 0.2 s a load
+  at the cost of a new, untested 400-byte reader. Alone it is faster only for small payloads (8 KB in
+  14.8 s against 15.3 s), and its 144 T cells carry 19 to 22 kbps.
 - All of it is simulation, and the EAR values are guesses. The probe tape should be played on real
   machines before any of these choices is final.
 
@@ -866,17 +894,21 @@ B144x4, which has 8 to 11 T at A1's worst points; the payload keeps A1's margins
 
 Main's demo (`example/`), with its screen and 14 KB block in A1 instead of P4 (`dig/show.asm`,
 `dig/make_show.py`, `make dig-show`). The BASIC loader is the same, and the REM line holds the A1 loader,
-the show and the sum check. That is 3,715 bytes, packed with ZX0 to 1,592, the unpacker included. This is
-the recommendation above put into practice. Times include the 1 s pause after each block, the last one too.
+the show and the sum check. That is 1,891 bytes, packed with ZX0 to 1,435, the unpacker included (3,715
+and 1,592 with the first-built loader). This is
+the recommendation above put into practice. Times here are with standard ROM blocks and a 1 s pause after
+each block, the last one too (`--layout standard`); [the fast ROM stage](#the-fast-rom-stage-f) takes the
+whole tape to 15.9 s and is now the default.
 
 | | ROM stage | screen and block | whole tape |
 |---|---|---|---|
 | main's P4 tape (`p4demo.tzx`) | 20.2 s (1,928 B in the REM) | 51.6 s in P4, with its pauses | 71.8 s |
-| A1 tape (`digshow.tzx`) | 18.5 s (1,592 B in the REM) | 6.8 s (4.8 s of A1 and two 1 s pauses) | 25.4 s |
+| A1 tape (`digshow.tzx`) | 17.7 s (1,435 B in the REM) | 6.8 s (4.8 s of A1 and two 1 s pauses) | 24.5 s |
+| A1 tape, fast ROM stage (the default) | 10.9 s | 5.0 s (4.8 s of A1, 0.1 s pauses) | 15.9 s |
 
 On the Z80 core (`tests/test_digshow.py`), the whole tape from `LOAD ""` loads and runs the show on the
 48K and the 128K. That holds for the TZX's pulses and for both WAVs through the model's player at its
-base point, with no reload. `make dig-video` films it on the core's 48K as a 63 s 1080p50 movie with
+base point, with no reload. `make dig-video` films it on the core's 48K as a 62 s 1080p50 movie with
 the tape's and the speaker's sound, as the NRZ and FM branches film theirs. Not yet run in an emulator or
 on a real machine.
 
@@ -886,7 +918,7 @@ Branch `experiment/digital-rom-turbo`, 3 December 2026. Code: `dig/romfast.py`, 
 `dig/digtape.py`, the layouts of `dig/make_show.py`; tests in `tests/test_romfast.py` and
 `tests/test_digshow.py`. Simulation only.
 
-The ROM stage was most of the demo tape: 18.5 s of 25.4. Its blocks were written as the ROM saves them,
+The ROM stage was most of the demo tape: 17.7 s of 24.5. Its blocks were written as the ROM saves them,
 with a 5 s pilot before the header, a 2 s pilot before the data and a 1 s pause after each, all of it
 there for a cassette deck started by hand and its motor. From a digital player none of that is needed.
 LD-BYTES itself, the same code in every model's 48 BASIC ROM, decides how short the blocks can be.
@@ -920,8 +952,8 @@ Measured on the Z80 core with the 48K ROM, on the 48K, 128K and +3 contention mo
 | 855, 1710 (the ROM's) | 23.1% | 20,520 T | |
 
 The margin is how much shorter every data half could be, as a share, and the block still loads: the
-worst of three machines and three data seeds, by bisection to 0.5%. Margin is cheap: the last 10% of it
-costs 8% of the time, 0.4 s on the demo's 1,650 bytes.
+worst of three machines and three data seeds, by bisection to 0.5%. Margin is cheap: going from 0.3% to
+10% costs 1,600 T a byte, 0.7 s on the demo's 1,493 bytes.
 
 ### Through the player
 
@@ -952,7 +984,7 @@ its sweep (offset 0.5, EAR coupling at 400 Hz, a 7 kHz low-pass) leaves F10 with
 ### The demo tape with it
 
 `make_show.py --layout fast` (the default now) writes the ROM blocks at F10. Header pilot 2.0 s and no
-pause after it, data pilot 1.6 s. Then 0.3 s before the screen: the program is in `dig.load` 0.29 s
+pause after it, data pilot 1.6 s. Then 0.3 s before the screen: the program is in `dig.load` 0.28 s
 after the BASIC block's last edge (unpacking and `CLS`). A1's pilot of 0.21 s needs only 288 of its
 1,024 halves, so 0.15 s of slack remains. 0.1 s between the screen and the block, where `dig.load` is
 called again at once, and 0.1 s at the end.
@@ -960,14 +992,14 @@ called again at once, and 0.1 s at the end.
 | | standard | fast |
 |---|---|---|
 | header: pilot, bits, pause | 5.0 s, 0.10 s, 1 s | 2.0 s, 0.08 s, none |
-| BASIC block (1,650 bytes, 46% ones): pilot, bits | 2.0 s, 9.4 s | 1.6 s, 7.6 s |
+| BASIC block (1,493 bytes, 47% ones): pilot, bits | 2.0 s, 8.6 s | 1.6 s, 6.9 s |
 | pause before the screen | 1 s | 0.3 s |
 | screen and block in A1, pause between | 4.8 s, 1 s | 4.8 s, 0.1 s |
-| **the block in** | **24.4 s** | **16.5 s** |
-| whole tape, the pause after included | 25.4 s | 16.6 s |
-| ROM stage | 18.5 s | 11.3 s |
+| **the block in** | **23.5 s** | **15.8 s** |
+| whole tape, the pause after included | 24.5 s | 15.9 s |
+| ROM stage | 17.7 s | 10.9 s |
 
-Of the 7.9 s saved, 4.4 s come from the pilots and the header's pause and 1.9 s from the bits. The
+Of the 7.7 s saved, 4.4 s come from the pilots and the header's pause and 1.7 s from the bits. The
 other 1.6 s are the pauses on either side of the A1 screen. `tests/test_digshow.py` runs the whole fast
 tape from `LOAD ""` and shows the show with no reload on the 48K, 128K and +3. That covers the TZX's
 pulses, both WAVs on the 48K and 128K, and the 44.1 kHz WAV on the +3.
@@ -977,9 +1009,9 @@ the start of a track, or PLAY pressed just before ENTER, eats into it. LD-BYTES 
 later, and 1.32 s are still needed after it. 2.0 s leaves 0.68 s for that; the data's pilot, which
 follows the header without the player stopping, keeps 0.27 s.
 
-**What is left.** At F5 the bits would save another 0.37 s. A 1.6 s header pilot would save 0.4 s and
+**What is left.** At F5 the bits would save another 0.34 s. A 1.6 s header pilot would save 0.4 s and
 a 1.4 s data pilot 0.2 s, about 1 s in all, each by cutting a margin that real players have not been
-measured against. The larger lever is the 1,650 bytes the ROM still has to load, 7.6 s even at F10:
+measured against. The larger lever is the 1,493 bytes the ROM still has to load, 6.9 s even at F10:
 a kilobyte of them costs 4.7 s at F10 and 5.9 s at the ROM's timing. The probe tape keeps the standard timing,
 since it is what you play when a channel is in doubt.
 
@@ -1000,7 +1032,7 @@ since it is what you play when a channel is in doubt.
   clock errors of the sweep (±1%). Issue differences of the 48K, the +2's EAR circuit and the Pentagon
   and other clones are not in it.
 - **Ideas not tried:** tracking the baseline wander from the decided symbols (there is free time in
-  chain 3's head), writer pre-emphasis for an assumed coupling, and a DC-balanced code (which costs
+  head 3), writer pre-emphasis for an assumed coupling, and a DC-balanced code (which costs
   rate).
 
 ## Reproducing
