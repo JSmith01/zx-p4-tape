@@ -89,13 +89,9 @@ def picture(mem, borders, flash, table):
 
 
 def film(show_seconds, out, code, cell):
-    blocks, scr, data = make_show.build(out / 'show', code, cell)
-    sym = {}
-    for line in (out / 'show' / 'show.sym').read_text().splitlines():
-        name, _, val = line.partition(': EQU ')
-        if val:
-            sym[name.strip()] = int(val, 16)
-    pulses = make_show.tape_pulses(blocks, scr, data, code, cell)
+    blocks, payloads = make_show.build(out / 'show', code, cell)
+    sym = make_show.symbols(out / 'show' / 'show.sym')
+    pulses = make_show.tape_pulses(blocks, payloads, code, cell)
 
     outs = []                                           # (t, value) of every OUT to $FE
 
@@ -127,7 +123,7 @@ def film(show_seconds, out, code, cell):
                 edges, tape_first, _ = channel.ideal(pulses, clock=channel.CLOCK_48, lead=0.5)
                 tape_edges = [e + cpu.t for e in edges]
                 ear = harness.Ear(tape_edges, tape_first)
-                cpu.mem[sym['result']] = 0xff           # the boot cleared it; the code sets it
+                cpu.mem[sym['result']] = 0xff           # not 0 until the code has loaded and checked all
         cpu.run(frozenset(), end)
         # the picture as the frame ends, the border line by line from the OUTs
         borders, j = [], out_i

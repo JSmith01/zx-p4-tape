@@ -23,7 +23,8 @@
 ; its CRC. The loader measures a bias for each level on the pilot, as the
 ; NRZ demo does (nrz/nrz.asm), and reads one gap at a time.
 ;
-;   bi.save   IX = data, DE = length (1-65535). Returns carry set.
+;   bi.save   IX = data, DE = length (1-65535). Returns carry set. Left
+;             out with BI_SAVER 0, for a program that only loads.
 ;   bi.load   IX = where to load, DE = length (1-65535). Carry set: loaded
 ;             and the CRC matches. Carry clear: A = 1 the tape stopped inside
 ;             the data, 2 a gap the code cannot make, 3 the CRC does not
@@ -62,6 +63,9 @@ BI_PILOT    EQU 1024
     ENDIF
     IF ! EXIST BI_WORK
 BI_WORK     EQU $b000
+    ENDIF
+    IF ! EXIST BI_SAVER
+BI_SAVER    EQU 1
     ENDIF
 
     ASSERT BI_CODE >= 0 && BI_CODE <= 2
@@ -157,6 +161,8 @@ CLASS   EQU BI_WORK             ; load: passes -> 3 * class, a page for a high
     ENDM
 
 ; ---------------------------------------------------------------- save
+
+    IF BI_SAVER
 
 ; One window: the next bit of DE out, an edge if it is a 1. 53 T either
 ; way, the OUT starting 30 T in.
@@ -383,6 +389,7 @@ wpair:                          ; A: the bit, C: the one before
 s_crc:      dw 0
 s_tail:     db $ff
 s_phase:    db 0
+    ENDIF
 
 ; ---------------------------------------------------------------- load
 

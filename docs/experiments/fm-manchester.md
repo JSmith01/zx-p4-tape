@@ -218,3 +218,14 @@ wrong bytes.
 
 The conclusion above stands. Giving FM chunks, parity and a second pass would make it a slower P4
 making three decisions for each one of P4's. That was not built.
+
+### The demo tapes
+
+`bi/make_show.py` builds the P4 demo's tape with its blocks in any of the five options. The REM line of
+the BASIC loader holds only `bi.load` and the few bytes that start it: 653 to 684 bytes, packed from
+1,042 to 1,054. The demo's code (906 to 914 bytes), the screen and the 14 KB block follow as three bi
+blocks. The whole tape takes 74.5 s for FM h570 and 45.0 s for MFM with a shortest gap of 570 T; the P4
+demo's takes 72 s, with parity. A block that fails stops with BASIC's "R Tape loading error", as the
+ROM's `LOAD` does, and SPACE gives "D BREAK - CONT repeats". `tests/test_bishow.py` loads every option
+through the 48K ROM on a 48K and a 128K, and checks both reports. `bi/README.md` has the figures for
+each option. The videos filmed so far show the earlier layout, with the whole demo in the REM line.

@@ -7,27 +7,52 @@ repair, like the NRZ demo on the `experiment/nrz-4b5b` branch, whose loader this
 | file | what |
 |---|---|
 | `bi.asm` | `bi.save` and `bi.load`, for any of the three codes |
-| `show.asm` | the P4 demo with its screen and 14 KB block in FM, Manchester or MFM |
+| `boot.asm` | the demo's REM line: `bi.load` and the few bytes that start it |
+| `show.asm` | the P4 demo's code, which loads its screen and 14 KB block in FM, Manchester or MFM |
 | `make_show.py` | builds its tape: `build/bi/<code><cell>/<code><cell>.tzx` and `.pzx` |
 | `video.py`, `encode_video.swift` | film it on the Z80 core through the 48K ROM, as a 1080p50 movie |
 | `../tools/bitape.py` | the format in Python: pulses, decoding, TZX and PZX |
 | `../tests/test_bi.py` | the tests, for the five options of the experiment |
+| `../tests/test_bishow.py` | the demo tapes end to end through the 48K ROM, for the five options |
 
 ```sh
 python3 tests/test_bi.py --quick                             # about 15 s on 10 cores
+python3 tests/test_bishow.py                                 # about 30 s on 10 cores
 python3 tools/bitape.py out.tzx data.bin manchester 570      # a tape of one block
 ```
 
 ## The demo
 
-`show.asm` is the P4 demo (`example/demo.asm`) with its tape in FM, Manchester or MFM. It has the same
-BASIC loader, with the packed code in its REM line. Then it loads the screen and the 14 KB block (the
-dancing figure and the two-voice tune) with `bi.load`, and plays them until a key is pressed. There are
-no chunks or parity. A block that fails says "rewind" and is loaded again from its next pilot.
+The demo is the P4 demo (`example/demo.asm`) with its tape in FM, Manchester or MFM. It has the same
+BASIC loader, but its REM line holds only `boot.asm`: `bi.load`, without the saver (`BI_SAVER` 0), and
+the few bytes that start it. The rest comes off the tape in the branch's format, as three bi blocks:
+
+1. the demo's code, `show.asm` with the show's player (`example/w87/play.asm`), 906 to 914 bytes. Boot
+   loads it to `$8500` and jumps there.
+2. the screen, loaded straight into the display.
+3. the 14 KB block (the dancing figure and the two-voice tune), loaded at `$C000`.
+
+The code loads the screen and the block through boot's `load`, checks the block's sum, and plays the
+show until a key is pressed. There are no chunks or parity. A block that fails to load stops as the
+ROM's `LOAD` does, with BASIC's report "R Tape loading error". SPACE while the loader waits for a pilot
+gives "D BREAK - CONT repeats".
+
+| option | REM line, bytes (loader unpacked) | code block, bytes | tape, s |
+|---|---|---|---|
+| FM h570 | 653 (1,042) | 906 | 74.5 |
+| FM h499 | 655 (1,042) | 906 | 67.1 |
+| Manchester h570 | 657 (1,042) | 914 | 74.6 |
+| MFM, shortest 570 | 684 (1,054) | 907 | 45.0 |
+| MFM, shortest 998 | 684 (1,054) | 907 | 67.3 |
+
+The REM line's bytes are `example/remstub.asm` with the ZX0 unpacker and the packed loader. The
+unpacked loader includes 130 to 224 bytes of padding before the jump table, which must start a page.
+Before, the REM line held the whole demo: 1,702 to 1,765 bytes, from 2,753 to 2,765 unpacked, and the
+tapes took 2 to 4 s longer (FM h570 76.6 s, MFM shortest 570 48.7 s).
 
 ```sh
-python3 bi/make_show.py --code fm --cell 570        # build/bi/fm570/fm570.tzx and .pzx, 77 s
-python3 bi/make_show.py --code mfm --cell 285       # build/bi/mfm285/mfm285.tzx and .pzx, 49 s
+python3 bi/make_show.py --code fm --cell 570        # build/bi/fm570/fm570.tzx and .pzx, 75 s
+python3 bi/make_show.py --code mfm --cell 285       # build/bi/mfm285/mfm285.tzx and .pzx, 45 s
 python3 bi/video.py --code fm --cell 570            # frames and sound, about half a minute
 swiftc -O bi/encode_video.swift -o build/bi/encode_video
 build/bi/encode_video build/bi/fm570/video build/bi/fm570/fm570.mov
@@ -35,7 +60,8 @@ build/bi/encode_video build/bi/fm570/video build/bi/fm570/fm570.mov
 
 The P4 demo's own tape takes 72 s, with parity.
 
-`video.py` and `encode_video.swift` are the NRZ demo's, pointed at this tape.
+`video.py` and `encode_video.swift` are the NRZ demo's, pointed at this tape. The videos filmed so far
+show the earlier layout, with the whole demo in the REM line (77 s and 49 s tapes).
 
 ## The routines
 
@@ -55,6 +81,7 @@ set:
   1600, and the shortest gap must be at least 480 T.
 - `BI_PILOT`: the number of pilot halves, 1024 by default.
 - `BI_WORK`: 1 KB of tables, page-aligned, at `$B000` by default.
+- `BI_SAVER`: 0 leaves `bi.save` out, for a program that only loads. The default is 1.
 
 The options measured in the experiment:
 
