@@ -892,22 +892,30 @@ B144x4, which has 8 to 11 T at A1's worst points; the payload keeps A1's margins
 
 ## The demo tape
 
-Main's demo (`example/`), with its screen and 14 KB block in A1 instead of P4 (`dig/show.asm`,
-`dig/make_show.py`, `make dig-show`). The BASIC loader is the same, and the REM line holds the A1 loader,
-the show and the sum check. That is 1,891 bytes, packed with ZX0 to 1,435, the unpacker included (3,715
-and 1,592 with the first-built loader). This is
-the recommendation above put into practice. Times include the 1 s pause after each block, the last one too.
+Main's demo (`example/`), with its code, screen and 14 KB block in A1 instead of P4 (`dig/boot.asm`,
+`dig/show.asm`, `dig/make_show.py`, `make dig-show`). The BASIC loader is the same, and the REM line
+holds only the A1 loader and the few bytes that start it (`boot.asm`): 865 bytes, packed with ZX0 to
+630, the unpacker included. Boot loads the demo's code (`show.asm`: the show, the sum check and the
+messages, 927 bytes) as the first A1 block, and the code loads the screen and the block through boot.
+When the whole program was in the REM line it was 1,891 bytes, packed to 1,435 (3,715 and 1,592 with the
+first-built loader). This is the recommendation above put into practice. Times include the 1 s pause
+after each block, the last one too.
 
-| | ROM stage | screen and block | whole tape |
+| | ROM stage | code, screen and block | whole tape |
 |---|---|---|---|
 | main's P4 tape (`p4demo.tzx`) | 20.2 s (1,928 B in the REM) | 51.6 s in P4, with its pauses | 71.8 s |
-| A1 tape (`digshow.tzx`) | 17.7 s (1,435 B in the REM) | 6.8 s (4.8 s of A1 and two 1 s pauses) | 24.5 s |
+| A1 tape, the whole program in the REM | 17.7 s (1,435 B in the REM) | 6.8 s (4.8 s of A1 and two 1 s pauses) | 24.5 s |
+| A1 tape (`digshow.tzx`), only the loader in the REM | 13.0 s (630 B in the REM) | 8.3 s (5.3 s of A1 and three 1 s pauses) | 21.3 s |
+
+A block that fails to load stops the demo with the ROM's own report, as `LOAD` does: `R Tape loading
+error`, or `D BREAK - CONT repeats` for SPACE while the loader waits for a pilot. There are no reloads.
 
 On the Z80 core (`tests/test_digshow.py`), the whole tape from `LOAD ""` loads and runs the show on the
 48K and the 128K. That holds for the TZX's pulses and for both WAVs through the model's player at its
-base point, with no reload. `make dig-video` films it on the core's 48K as a 62 s 1080p50 movie with
-the tape's and the speaker's sound, as the NRZ and FM branches film theirs. Not yet run in an emulator or
-on a real machine.
+base point. SPACE before a block gives report D, and a 2 ms dropout in the 14 KB block report R.
+`make dig-video` films it on the core's 48K as a 62 s 1080p50 movie with the tape's and the speaker's
+sound, as the NRZ and FM branches film theirs; the film shows the earlier layout, the whole program in
+the REM line. Not yet run in an emulator or on a real machine.
 
 ## What it does not cover
 
