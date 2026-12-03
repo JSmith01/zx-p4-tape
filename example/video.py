@@ -7,9 +7,9 @@ format. Writes the frames and the sound for example/encode_video.swift:
 
     python3 example/video.py [--rom] [--show-seconds 30] [--out build/video/p4]
     swiftc -O example/encode_video.swift -o build/encode_video
-    build/encode_video build/video/p4 videos/p4-570.mov
+    build/encode_video build/video/p4 build/videos/p4-570.mov
 
-(make videos films both into videos/.) The experiment branches film their
+(make videos films both into build/videos/.) The experiment branches film their
 formats with copies of this script.
 
 OUT/frames.bin  360 x 270 pictures (the screen and its border), 16-colour

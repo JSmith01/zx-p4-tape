@@ -25,14 +25,15 @@ tapes: example
 	cp build/example/p4demo.tzx build/example/p4demo.pzx .
 
 # Films of the demo loading in P4 and, for comparison, in the ROM format, on
-# the Z80 core: 1080p50 movies and thumbnails in videos/. Needs macOS for
+# the Z80 core: 1080p50 movies and thumbnails in build/videos/. Needs macOS for
 # swiftc and AVFoundation; about 5 minutes.
 videos:
 	$(PYTHON) example/video.py --out build/video/p4
 	$(PYTHON) example/video.py --rom --out build/video/rom
 	swiftc -O example/encode_video.swift -o build/encode_video
-	build/encode_video build/video/p4 videos/p4-570.mov
-	build/encode_video build/video/rom videos/rom.mov
+	mkdir -p build/videos
+	build/encode_video build/video/p4 build/videos/p4-570.mov
+	build/encode_video build/video/rom build/videos/rom.mov
 
 # Only after changing src/p4fast.asm's timing paths: see tools/gen_timing.py.
 timing:

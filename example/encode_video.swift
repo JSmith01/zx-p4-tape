@@ -4,7 +4,7 @@
 // YouTube takes it). Also writes a PNG of one frame for a thumbnail.
 //
 //   swiftc -O example/encode_video.swift -o build/encode_video
-//   build/encode_video build/video/p4 videos/p4-570.mov [thumbnail-second]
+//   build/encode_video build/video/p4 build/videos/p4-570.mov [thumbnail-second]
 //
 // The thumbnail is taken 10 s into the show unless a second is given.
 
