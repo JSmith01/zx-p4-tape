@@ -68,16 +68,16 @@ code is laid out around it. Reed-Solomon's figures are estimates for a loader no
 
 | approach | branch | kbps: line / 16 KB | demo tape | loader, bytes | work RAM, bytes |
 |---|---|---|---|---|---|
-| **ROM loader** (baseline) | - | 1.37 / 1.34 | 121.7 s (118.0 s as filmed), [video](https://youtu.be/YK2aR1u6R0g), [TZX](tapes/rom.tzx), [PZX](tapes/rom.pzx) | 198, in ROM | none, the stack only |
-| **P4 570** | `main` | 3.51 / 2.68 | 72.8 s (71.8 s as filmed), [video](https://youtu.be/R5TKVXajMpU), [TZX](p4demo.tzx), [PZX](p4demo.pzx) | 1,153 (894 packed) | 1,280, and 256 a parity group |
+| **ROM loader** (baseline) | - | 1.37 / 1.34 | 121.7 s, [video](https://youtu.be/YK2aR1u6R0g), [TZX](tapes/rom.tzx), [PZX](tapes/rom.pzx) | 198, in ROM | none, the stack only |
+| **P4 570** | `main` | 3.51 / 2.68 | 72.8 s, [video](https://youtu.be/R5TKVXajMpU), [TZX](p4demo.tzx), [PZX](p4demo.pzx) | 1,153 (894 packed) | 1,280, and 256 a parity group |
 | **P4 + CRC-aided repair and a sync flywheel** | `experiment/p4-repair-sync` | 3.51 / 2.68 | 71.8 s, the whole demo still in the REM line | 2,511 (1,884 packed) | 4,224, and 256 a parity group |
 | **Reed-Solomon in each chunk** (t = 4, model) | `experiment/reed-solomon` | 3.51 / 2.54 | - | about 2,400: P4 and the decoder (974) and its use (estimate) | P4's, and 753 for the decoder (512 of tables, 241 page) and a few hundred of slots (estimate) |
 | **4B5B NRZI**, c = 570 (model) | `experiment/nrz-4b5b` | 4.91 / 3.56 | - | not built | - |
 | ... + J K markers every 4 bytes, placed by time, + repair (model) | `experiment/nrz-4b5b` | 3.93 / 2.95 | - | not built | - |
-| ... Z80 demo, c = 1000 | `experiment/nrz-4b5b` | 2.80 / 2.73 | 81.7 s (82.8 s as filmed), [video](https://youtu.be/GICGGUmvOkk), [TZX](tapes/nrz-4b5b-c1000.tzx), [PZX](tapes/nrz-4b5b-c1000.pzx) | 832, and alignment to a page | 512 |
-| **FM**, window 570 T (Z80 demo) | `experiment/fm-manchester` | 3.07 / 3.02 | 74.5 s (77 s as filmed), [video](https://youtu.be/fP78RxtB6g4), [TZX](tapes/fm-h570.tzx), [PZX](tapes/fm-h570.pzx) | 783, and alignment to a page | 512 |
-| **MFM**, window 285 T, shortest pulse 570 T (Z80 demo) | `experiment/fm-manchester` | 6.14 / 6.05 | 45.0 s (49 s as filmed), [video](https://youtu.be/roYs1J7nXws), [TZX](tapes/mfm-285.tzx), [PZX](tapes/mfm-285.pzx) | 889, and alignment to a page | 512 |
-| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | 27.8 / 26.6 | 21.3 s (25.4 s as filmed); 12.6 s with the ROM blocks shortened (`experiment/digital-rom-turbo`), [video](https://youtu.be/SLTfh1InJJY), [TZX](tapes/digital-a1.tzx), [PZX](tapes/digital-a1.pzx) | 828 (584 packed, unpacker included) | none, the stack only |
+| ... Z80 demo, c = 1000 | `experiment/nrz-4b5b` | 2.80 / 2.73 | 81.7 s, [video](https://youtu.be/GICGGUmvOkk), [TZX](tapes/nrz-4b5b-c1000.tzx), [PZX](tapes/nrz-4b5b-c1000.pzx) | 832, and alignment to a page | 512 |
+| **FM**, window 570 T (Z80 demo) | `experiment/fm-manchester` | 3.07 / 3.02 | 74.5 s, [video](https://youtu.be/fP78RxtB6g4), [TZX](tapes/fm-h570.tzx), [PZX](tapes/fm-h570.pzx) | 783, and alignment to a page | 512 |
+| **MFM**, window 285 T, shortest pulse 570 T (Z80 demo) | `experiment/fm-manchester` | 6.14 / 6.05 | 45.0 s, [video](https://youtu.be/roYs1J7nXws), [TZX](tapes/mfm-285.tzx), [PZX](tapes/mfm-285.pzx) | 889, and alignment to a page | 512 |
+| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | 27.8 / 26.6 | 21.3 s; 12.6 s with the ROM blocks shortened (`experiment/digital-rom-turbo`), [video](https://youtu.be/SLTfh1InJJY), [TZX](tapes/digital-a1.tzx), [PZX](tapes/digital-a1.pzx) | 828 (584 packed, unpacker included) | none, the stack only |
 
 **Reliability.** The deck columns count right loads of a 2 KB block out of 24, with `(n)` after a
 second pass. ROM and P4 are the Z80 loaders with P4's 8+1 parity. "Model" rows are the Python model
@@ -131,7 +131,7 @@ to `LOAD ""` in an emulator that plays pulses at their exact lengths, such as Fu
 the repository, the rest in `tapes/`. All six films and their tapes show the earlier layout, with the
 whole demo program in the BASIC loader's REM line. Each demo now keeps only its loader there (P4 and the
 ROM format also their rewind prompts) and loads its code as a block of its own, in its own format. The
-speed table gives the tapes as they are now built, and the filmed times in brackets. The NRZ, FM, MFM
+speed table gives the tapes as they are now built. The NRZ, FM, MFM
 and A1 demos also stop on a failed load with the ROM's report R Tape loading error, as `LOAD` does,
 instead of asking for a rewind; P4 and the ROM format still ask. A1 is meant for a CD or a lossless
 player, as a WAV that its branch builds (`make dig-show`); its TZX and PZX show it in an emulator. They
