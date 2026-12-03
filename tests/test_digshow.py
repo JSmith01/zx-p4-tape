@@ -2,17 +2,21 @@
 """The A1 demo tape (dig/make_show.py) end to end on the Z80 core, as
 tests/test_example.py runs the P4 demo: boot the 48K ROM, type LOAD "", and
 play the whole tape. The ROM loads the BASIC loader, whose REM line unpacks
-dig/show.asm; that loads the screen and the 14 KB block with dig.load,
-checks the block's sum, plays the show until a key is pressed (here after
-SHOW_FRAMES frames) and returns to BASIC with 0 OK.
+the A1 loader (dig/boot.asm); that loads dig/show.asm, the first A1 block,
+which loads the screen and the 14 KB block, checks the block's sum, plays
+the show until a key is pressed (here after SHOW_FRAMES frames) and returns
+to BASIC with 0 OK.
 
   - the TZX's pulses, as an emulator plays them, on a 48K, a 128K and a +3;
   - the 44.1 and 48 kHz WAVs through the player model (sim/digital.py), at
     each machine's clock (the +3 at 44.1 kHz only);
-  - SPACE in the pause before the block: "Stopped.", back to BASIC.
+  - SPACE while dig.load waits for the code's pilot: report D, as LOAD gives;
+  - a dropout in the 14 KB block: report R Tape loading error, as LOAD gives.
 
-The tape is make_show.py's default layout: the ROM blocks at dig/romfast.py's
-F10 timing, with short pilots and pauses.
+The tape is make_show.py's default: the ROM blocks at dig/romfast.py's F10
+timing, with short pilots and pauses, the REM line holding only the A1
+loader, and three plain A1 blocks: the demo's code, the screen and the
+block.
 
 All of it is simulation.
 
@@ -70,16 +74,30 @@ def screen_ok(cpu, scr):
                        and figure.FIG_COL <= c < figure.FIG_COL + figure.FIG_W))
 
 
+# SPACE needs a moment while dig.load looks for the pilot: the fast layout
+# starts the code's pilot as soon as the loader is there, so this test pauses 1.5 s.
+STOP_LAYOUT = make_show.Layout('F10', header=0, basic=1500, between=100, end=100)
+
+
+REPORT_D = 0x0c                                         # D BREAK - CONT repeats
+
+
 def run(job):
-    how, machine, stop_early = job
-    name = f'show tape, {how}, {machine}' + (', SPACE before the block' if stop_early else '')
+    how, machine, case = job
+    name = f'show tape, {how}, {machine}' + {'': '', 'space': ", SPACE before the code's pilot",
+                                             'dropout': ', a dropout in the 14 KB block'}[case]
+    stop_early = case == 'space'
     with tempfile.TemporaryDirectory() as tmp:
-        tape = make_show.build(Path(tmp))
-        sym = symbols(Path(tmp) / 'show.sym')
+        tape = make_show.build(Path(tmp), layout=STOP_LAYOUT if stop_early else make_show.DEFAULT_LAYOUT)
+        sym = symbols(Path(tmp) / 'digshow.sym')
         scr = (Path(tmp) / 'screen.scr').read_bytes()
         data = (Path(tmp) / 'data.bin').read_bytes()
         edges, first, end = signal(tape, how, machine, tmp)
     blocks = tape.map()
+    if case == 'dropout':                               # 2 ms of silence mid-block
+        mid = (blocks[-1]['start'] + blocks[-1]['end']) / 2 * CLOCKS[machine]
+        gap = [e for e in edges if mid <= e < mid + 0.002 * CLOCKS[machine]]
+        edges = [e for e in edges if e not in gap[:len(gap) // 2 * 2]]
     cpu = tx.booted(machine)
     if cpu is None:
         return name, False, 'the ROM did not boot'
@@ -92,8 +110,8 @@ def run(job):
     t0 = cpu.t
     ear = harness.Ear([e + t0 for e in edges], first)
     shown = [0]
-    if stop_early:                                      # in the pause before the block's pilot
-        at = t0 + int((blocks[0]['end'] + blocks[1]['start']) / 2 * CLOCKS[machine])
+    if stop_early:                                      # in the pause before the code's pilot
+        at = t0 + int((blocks[0]['start'] - 0.5) * CLOCKS[machine])
         ready = lambda: cpu.t >= at                     # noqa: E731
     else:
         ready = lambda: shown[0] >= tx.SHOW_FRAMES      # noqa: E731
@@ -101,20 +119,22 @@ def run(job):
     stop = tx.show(cpu, sym, shown, t0 + int(end) + 10 * 3_546_900)
     result, report = cpu.mem[sym['result']], cpu.mem[tx.ERR_NR]
     s_ok, d_ok = screen_ok(cpu, scr), bytes(cpu.mem[0xc000:0xc000 + len(data)]) == data
-    back = stop == tx.MAIN_4 and report == 0xff
-    if stop_early:
-        ok = back and result == 2 and s_ok and shown[0] == 0
+    said = {0xff: '0 OK', REPORT_D: 'D BREAK', tx.TAPE_ERROR: 'R Tape loading error'}.get(report, report)
+    if stop != tx.MAIN_4:
+        ok = False
+    elif case:
+        ok = report == (REPORT_D if stop_early else tx.TAPE_ERROR) and shown[0] == 0
     else:
-        ok = back and result == 0 and s_ok and d_ok and shown[0] >= tx.SHOW_FRAMES
-    ok = ok and cpu.mem[sym['last_error']] == 0
-    return name, ok, (f'reported {"0 OK" if back else (stop, report)}, result {result}, '
+        ok = report == 0xff and result == 0 and s_ok and d_ok and shown[0] >= tx.SHOW_FRAMES
+    return name, ok, (f'reported {said if stop == tx.MAIN_4 else stop}, result {result}, '
                       f'screen {s_ok}, data {d_ok}, show {shown[0]} frames, '
-                      f'last error {cpu.mem[sym["last_error"]]}, {(cpu.t - t0) / CLOCKS[machine]:.1f} s')
+                      f'{(cpu.t - t0) / CLOCKS[machine]:.1f} s')
 
 
 def main():
-    jobs = [(how, m, False) for how in ('tzx', 'wav 44100', 'wav 48000') for m in ('48k', '128k')]
-    jobs += [('tzx', 'plus3', False), ('wav 44100', 'plus3', False), ('tzx', '48k', True)]
+    jobs = [(how, m, '') for how in ('tzx', 'wav 44100', 'wav 48000') for m in ('48k', '128k')]
+    jobs += [('tzx', 'plus3', ''), ('wav 44100', 'plus3', ''), ('tzx', '48k', 'space'),
+             ('tzx', '48k', 'dropout'), ('wav 48000', '128k', 'dropout')]
     with ProcessPoolExecutor() as pool:
         results = list(pool.map(run, jobs))
     failed = 0

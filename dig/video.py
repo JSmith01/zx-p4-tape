@@ -92,7 +92,7 @@ def picture(mem, borders, flash, table):
 def film(show_seconds, out):
     tape = make_show.build(out / 'show')
     sym = {}
-    for line in (out / 'show' / 'show.sym').read_text().splitlines():
+    for line in (out / 'show' / 'digshow.sym').read_text().splitlines():
         name, _, val = line.partition(': EQU ')
         if val:
             sym[name.strip()] = int(val, 16)
@@ -128,7 +128,7 @@ def film(show_seconds, out):
                 edges, tape_first, _ = digital.ideal(pulses, clock=digital.CLOCK_48, lead=0.5)
                 tape_edges = [e + cpu.t for e in edges]
                 ear = harness.Ear(tape_edges, tape_first)
-                cpu.mem[sym['result']] = 0xff           # the boot cleared it; the code sets it
+                cpu.mem[sym['result']] = 0xff           # before the code loads there; it sets it
         cpu.run(frozenset(), end)
         # the picture as the frame ends, the border line by line from the OUTs
         borders, j = [], out_i

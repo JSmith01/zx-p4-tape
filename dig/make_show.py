@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the P4 demo's tape with the digital max-speed format (profile A1)
-in place of P4: the same BASIC loader with the packed code in its REM line
-(example/remstub.asm), then the same screen and 14 KB block, each an A1
-block, loaded by dig/show.asm.
+in place of P4: the same BASIC loader, with only the A1 loader packed in its
+REM line (dig/boot.asm and example/remstub.asm), then three plain A1 blocks:
+the demo's code (dig/show.asm), the screen and the 14 KB block.
 
     python3 dig/make_show.py [--profile A1] [--layout fast|standard] [--out build/dig/show] [--no-wav]
 
@@ -11,7 +11,8 @@ F10 timing, with short pilots and pauses; 'standard' is the ROM's own SAVE
 timing with a 1 s pause after every block.
 
 Writes OUT/digshow.tzx, digshow.pzx, digshow-44k.wav, digshow-48k.wav, and
-OUT/digshow.json with what tests/test_show.py and dig/video.py need.
+OUT/digshow.json and digshow.sym (boot's and the code's symbols) with what
+tests/test_digshow.py and dig/video.py need.
 """
 
 import argparse
@@ -31,12 +32,15 @@ TOOLS = Path(os.environ.get('TOOLS_PATH', ROOT.parent / 'zx3d' / '.tools'))
 SJASMPLUS = os.environ.get('SJASMPLUS', str(TOOLS / 'sjasmplus' / 'sjasmplus'))
 ZX0 = os.environ.get('ZX0', str(TOOLS / 'z88dk' / 'bin' / 'z88dk-zx0'))
 PAUSE_MS = 1000                     # after every block, as the ROM tape has it
+CODE_AT = 0x8400                    # show.asm, after boot.asm and the loader at $8000
+BASIC_PAUSE_MS = 150                # after the BASIC block: the loader looks for the pilot 0.16 s after it,
+                                    # and A1's pilot loads if it starts up to 0.15 s before that
 
 
 class Layout:
     """The ROM blocks' timing (dig/romfast.py) and the pauses: after the
-    header, after the BASIC block (while the program unpacks and starts),
-    between the screen and the block, and after the block."""
+    header, after the BASIC block (while the loader unpacks and starts),
+    after the code and the screen, and after the last block."""
 
     def __init__(self, rom='standard', header=PAUSE_MS, basic=PAUSE_MS, between=PAUSE_MS, end=PAUSE_MS):
         self.rom, self.header, self.basic, self.between, self.end = rom, header, basic, between, end
@@ -44,10 +48,9 @@ class Layout:
 
 LAYOUTS = {
     'standard': Layout(),
-    # the ROM blocks at romfast's F10, with their 1.6 s pilots and no pause
-    # after the header; the A1 blocks follow as soon as the program and the
-    # loader can take them (tests/test_digshow.py measures the slack).
-    'fast': Layout('F10', header=0, basic=300, between=100, end=100),
+    # the ROM blocks at romfast's F10, with no pause after the header; each A1
+    # block follows as soon as the loader can take it
+    'fast': Layout('F10', header=0, basic=BASIC_PAUSE_MS, between=100, end=100),
 }
 DEFAULT_LAYOUT = 'fast'
 
@@ -58,33 +61,65 @@ def asm(*args):
         raise RuntimeError(r.stdout + r.stderr)
 
 
+def symbols(path):
+    out = {}
+    for line in Path(path).read_text().splitlines():
+        name, _, val = line.partition(': EQU ')
+        if val:
+            out[name.strip()] = int(val, 16)
+    return out
+
+
+def boot(out, code_len):
+    """Assemble boot.asm for a code block of code_len bytes: its symbols."""
+    (out / 'boot.inc').write_text(f'CODE_AT equ ${CODE_AT:04x}\nCODE_LEN equ {code_len}\n')
+    asm(f'-I{out}', f'-I{ROOT / "dig"}', f'--raw={out / "boot.bin"}', f'--sym={out / "boot.sym"}',
+        ROOT / 'dig' / 'boot.asm')
+    sym = symbols(out / 'boot.sym')
+    sym.pop('CODE_LEN', None)
+    return sym
+
+
 def build(out, profile='A1', layout=DEFAULT_LAYOUT):
-    """Assemble, pack and lay out the tape; returns a digtape.Tape."""
+    """Assemble, pack the REM line and lay out the tape; returns a
+    digtape.Tape."""
     lay = LAYOUTS[layout] if isinstance(layout, str) else layout
     out.mkdir(parents=True, exist_ok=True)
     scr = figure.backdrop()
     data, at_lower, at_upper = make_example.block()
     (out / 'screen.scr').write_bytes(scr)
     (out / 'data.bin').write_bytes(data)
+    # boot first, for the address of its load routine: nothing in it moves
+    # with the code's length, which it gets in the second pass
+    first = boot(out, 1)
     (out / 'demo-data.inc').write_text(f'EXPECTED_SUM equ {sum(data) & 0xffff}\n'
                                        f'DATA_LEN equ {len(data)}\n'
                                        f'W87_FRAMES equ ${make_example.DATA_AT:04x}\n'
                                        f'W87_LOWER equ ${at_lower:04x}\n'
-                                       f'W87_UPPER equ ${at_upper:04x}\n')
+                                       f'W87_UPPER equ ${at_upper:04x}\n'
+                                       f'CODE_AT equ ${CODE_AT:04x}\n'
+                                       f'boot_load equ ${first["load"]:04x}\n')
     asm(f'-I{out}', f'--raw={out / "show.bin"}', f'--sym={out / "show.sym"}', ROOT / 'dig' / 'show.asm')
     code = (out / 'show.bin').read_bytes()
-    subprocess.run([ZX0, '-f', str(out / 'show.bin'), str(out / 'demo.zx0')], check=True,
+    if boot(out, len(code)) != first:
+        raise RuntimeError("boot.asm's symbols moved with the code's length")
+    rem = (out / 'boot.bin').read_bytes()
+    subprocess.run([ZX0, '-f', str(out / 'boot.bin'), str(out / 'demo.zx0')], check=True,
                    stdout=subprocess.DEVNULL)
-    asm(f'-I{out}', f'-DDEMO_LEN={len(code)}', f'--raw={out / "remstub.bin"}', ROOT / 'example' / 'remstub.asm')
+    asm(f'-I{out}', f'-DDEMO_LEN={len(rem)}', f'--raw={out / "remstub.bin"}', ROOT / 'example' / 'remstub.asm')
     stub = (out / 'remstub.bin').read_bytes()
+    # one symbol file for the tests and the video: boot's and the code's
+    sym = {**first, **symbols(out / 'show.sym')}
+    (out / 'digshow.sym').write_text(''.join(f'{k}: EQU 0x{v:08X}\n' for k, v in sorted(sym.items())))
     tape = digtape.Tape(lay.rom)
     tape.rom_basic('digshow', make_example.BASIC, autostart=2, pause_ms=lay.basic, rem_code={1: stub},
                    header_pause_ms=lay.header)
+    tape.dig(code, profile, lay.between)
     tape.dig(scr, profile, lay.between)
     tape.dig(data, profile, lay.end)
     (out / 'digshow.json').write_text(json.dumps({
-        'symbols': 'show.sym', 'screen': 'screen.scr', 'data': 'data.bin', 'profile': profile,
-        'code': len(code), 'packed': len(stub), 'rom_timing': lay.rom,
+        'symbols': 'digshow.sym', 'screen': 'screen.scr', 'data': 'data.bin', 'profile': profile,
+        'boot': len(rem), 'code': len(code), 'packed': len(stub), 'rom_timing': lay.rom,
         'pauses_ms': [lay.header, lay.basic, lay.between, lay.end], 'blocks': tape.map()}, indent=1) + '\n')
     return tape
 
@@ -121,8 +156,9 @@ def main():
     rom = info['blocks'][0]['start']
     dig = sum(b['end'] - b['start'] for b in info['blocks'])
     print(f'{out}/digshow.{{tzx,pzx}}{"" if a.no_wav else ", digshow-44k.wav, digshow-48k.wav"}: '
-          f'code {info["code"]} bytes, {info["packed"]} packed in the REM line; '
-          f'tape {secs:.1f} s (ROM stage {rom:.1f} s, two {a.profile} blocks {dig:.1f} s)')
+          f'loader {info["boot"]} bytes, {info["packed"]} packed in the REM line; '
+          f'code {info["code"]} bytes in A1; '
+          f'tape {secs:.1f} s (ROM stage {rom:.1f} s, {a.profile} {dig:.1f} s)')
 
 
 if __name__ == '__main__':

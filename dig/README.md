@@ -18,7 +18,7 @@ Everything here has run only in simulation.
 | `probe.py` | the probe tape: what a real EAR input does, and which profile would load (below) |
 | `probe.asm` | the probe's Z80 program, as `probe.py` writes it (do not edit) |
 | `nrz.py` | run-length and byte-burst NRZ in the player model, Python readers only (`make dig-nrz`) |
-| `show.asm`, `make_show.py` | the P4 demo with its screen and block in A1: a TZX, PZX and WAVs (`make dig-show`, below) |
+| `boot.asm`, `show.asm`, `make_show.py` | the P4 demo in A1, only the loader at ROM speed: a TZX, PZX and WAVs (`make dig-show`, below) |
 | `video.py`, `encode_video.swift` | film that tape on the Z80 core, from power-on to 30 s of the show, as a 1080p50 .mov (`make dig-video`) |
 | `../sim/digital.py` | the player model: band-limited render, DAC, AC coupling, input low-pass, comparator |
 | `../tests/test_dig.py`, `test_probe.py`, `test_nrz.py`, `test_digshow.py` | the tests |
@@ -81,33 +81,40 @@ default, and why the faster profiles are not, is in the experiment document.
 | `digshow.tzx`, `digshow.pzx` | emulators |
 | `digshow-44k.wav`, `digshow-48k.wav` | a player at 44.1 or 48 kHz, as for the probe tape (below) |
 
-It is the same BASIC loader as main's, with `show.asm` (the A1 loader, the show and the sum check, 1,891
-bytes) packed with ZX0 into the line 1 REM: 1,435 bytes at ROM speed. `show.asm` loads the screen straight
-into the display, then the block at `$C000`, checks the block's sum and plays the show (the figure and
-its tune) until a key. A block that fails to load prints "rewind" and is loaded again from its next
-pilot; SPACE while it waits for a pilot stops it.
+It is the same BASIC loader as main's, but its line 1 REM holds only the A1 loader: `boot.asm` and
+`digload.asm`, 865 bytes, packed with ZX0 to 630 with the REM stub's unpacker. `boot.asm` loads the
+demo's code, `show.asm` (848 bytes), as the first A1 block to `$8400` and jumps there. The code loads
+the screen straight into the display and the 14 KB block to `$C000` with boot's `load`, each a plain A1
+block, checks the block's sum and plays the show (the figure and its tune) until a key. A block that
+fails to load stops with the ROM's own report, `R Tape loading error`, as `LOAD` does, and SPACE while
+the loader waits for a pilot with `D BREAK - CONT repeats`.
 
-The ROM blocks are written at `romfast.py`'s F10 timing, and the pauses are cut to what the program
+The ROM blocks are written at `romfast.py`'s F10 timing, and the pauses are cut to what the loader
 needs (`--layout fast`, the default; `--layout standard` writes the ROM's own timing with a 1 s pause
-after each block). The block is in 15.8 s after the tape starts, against 23.5 s with standard ROM
-blocks, and the tape is 15.9 s long, against 24.5 s and 71.8 s for main's P4 tape: 10.9 s for the ROM
-stage, then 4.8 s for 21,104 bytes in A1.
+after each block). The show starts 12.8 s after the tape does, and the tape is 12.6 s long: 7.0 s for
+the ROM stage and its pause, then 5.5 s of A1, the three blocks with 0.1 s between them. Before, with
+the whole program in the REM line at standard timing, the show started at 23.7 s, and main's P4 tape is
+71.8 s. Packing the A1 blocks with ZX0 as well (the middle columns) took the show to 9.0 s; the blocks
+are kept plain.
 
-| | standard | fast |
-|---|---|---|
-| header: pilot, pause | 5.0 s, 1 s | 2.0 s, none |
-| BASIC block (1,493 bytes): pilot, bits | 2.0 s, 8.6 s | 1.6 s, 6.9 s |
-| pause before the screen, between the blocks, after | 1 s, 1 s, 1 s | 0.3 s, 0.1 s, 0.1 s |
-| the block in / whole tape | 23.5 s / 24.5 s | 15.8 s / 15.9 s |
+| | before: standard ROM blocks, program in the REM | F10, program in the REM, payload packed | F10, only the loader in the REM, payload packed | F10, only the loader in the REM, plain blocks (default) |
+|---|---|---|---|---|
+| header: pilot, pause | 5.0 s, 1 s | 2.0 s, none | 2.0 s, none | 2.0 s, none |
+| BASIC block: bytes, pilot, bits | 1,493, 2.0 s, 8.6 s | 1,502, 1.6 s, 6.9 s | 693, 1.6 s, 3.1 s | 688, 1.6 s, 3.1 s |
+| pause before A1 | 1 s | 0.3 s | 0.15 s | 0.15 s |
+| A1: bytes, time | 21,104 in two blocks, 4.8 s and a 1 s pause | 3,323, 1.2 s | 4,024, 1.3 s | 21,952 in three blocks, 5.3 s and two 0.1 s pauses |
+| **the show starts** | **23.7 s** | **12.6 s** | **9.0 s** | **12.8 s** |
+| whole tape | 24.5 s | 12.2 s | 8.5 s | 12.6 s |
 
 `make test-digshow` (also in `make test-dig`, about 20 s) boots the 48K ROM on the Z80 core, types
 `LOAD ""` and plays the whole tape: the TZX's pulses and both WAVs through the player model, on a 48K, a
 128K and a +3 (44.1 kHz only). Each must return to BASIC with 0 OK after the show, with the screen and
-the block right and no reload. SPACE in the pause before the block must stop it.
+the block right. SPACE while the loader waits for the code's pilot must stop it with report D, and a
+dropout in the 14 KB block must stop it with report R, on the TZX on a 48K and the 48 kHz WAV on a 128K.
 
 `make dig-video` films the TZX's pulses on the core's 48K: power-on, `LOAD ""` typed, the ROM stage, the
-two A1 blocks, 30 s of the show, then SPACE. The output is `build/dig/digshow.mov` (H.264 1080p50, 48 kHz
-PCM sound of the tape and the speaker, 62 s) and a thumbnail, `digshow.png`, taken at 40 s. It needs macOS
+A1 block, 30 s of the show, then SPACE. The output is `build/dig/digshow.mov` (H.264 1080p50, 48 kHz
+PCM sound of the tape and the speaker, 51.3 s) and a thumbnail, `digshow.png`, taken at 40 s. It needs macOS
 for `swiftc` and AVFoundation, and takes about a minute.
 
 ## The probe tape: which profile your machine and player can take

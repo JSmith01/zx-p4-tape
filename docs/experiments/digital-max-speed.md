@@ -898,13 +898,14 @@ the show and the sum check. That is 1,891 bytes, packed with ZX0 to 1,435, the u
 and 1,592 with the first-built loader). This is
 the recommendation above put into practice. Times here are with standard ROM blocks and a 1 s pause after
 each block, the last one too (`--layout standard`); [the fast ROM stage](#the-fast-rom-stage-f) takes the
-whole tape to 15.9 s and is now the default.
+whole tape to 15.9 s, and [only the loader at ROM speed](#only-the-loader-at-rom-speed-the-rest-in-a1) to 12.6 s; both are now the default.
 
 | | ROM stage | screen and block | whole tape |
 |---|---|---|---|
 | main's P4 tape (`p4demo.tzx`) | 20.2 s (1,928 B in the REM) | 51.6 s in P4, with its pauses | 71.8 s |
 | A1 tape (`digshow.tzx`) | 17.7 s (1,435 B in the REM) | 6.8 s (4.8 s of A1 and two 1 s pauses) | 24.5 s |
-| A1 tape, fast ROM stage (the default) | 10.9 s | 5.0 s (4.8 s of A1, 0.1 s pauses) | 15.9 s |
+| A1 tape, fast ROM stage, payload as it is | 10.9 s | 5.0 s (4.8 s of A1, 0.1 s pauses) | 15.9 s |
+| A1 tape, only the loader in the REM (the default) | 7.0 s (630 B in the REM) | 5.6 s (21,952 bytes in three plain blocks) | 12.6 s |
 
 On the Z80 core (`tests/test_digshow.py`), the whole tape from `LOAD ""` loads and runs the show on the
 48K and the 128K. That holds for the TZX's pulses and for both WAVs through the model's player at its
@@ -1011,9 +1012,48 @@ follows the header without the player stopping, keeps 0.27 s.
 
 **What is left.** At F5 the bits would save another 0.34 s. A 1.6 s header pilot would save 0.4 s and
 a 1.4 s data pilot 0.2 s, about 1 s in all, each by cutting a margin that real players have not been
-measured against. The larger lever is the 1,493 bytes the ROM still has to load, 6.9 s even at F10:
-a kilobyte of them costs 4.7 s at F10 and 5.9 s at the ROM's timing. The probe tape keeps the standard timing,
+measured against. The larger lever was the 1,493 bytes the ROM still had to load, 6.9 s even at F10:
+a kilobyte of them costs 4.7 s at F10 and 5.9 s at the ROM's timing. The next section takes that to 688. The probe tape keeps the standard timing,
 since it is what you play when a channel is in doubt.
+
+### Only the loader at ROM speed, the rest in A1
+
+With the ROM stage at 10.9 s, the REM line still carried the whole demo program: of its 1,897 bytes
+only 828 were the A1 loader, the rest the show player (687) and the demo's own code and messages (382).
+At F10 every byte at ROM speed costs about 4.7 ms, as much as 16 bytes in A1.
+
+So the REM line now holds only the loader. `dig/boot.asm` is the A1 loader and 37 bytes that start it,
+865 bytes, 630 packed with the REM stub's unpacker. It loads the demo's code, `dig/show.asm` with the
+show player (848 bytes), as the first A1 block to `$8400` and jumps there. The code loads the screen
+straight into the display and the 14 KB block to `$C000` through boot's `load`, each a plain A1 block,
+and checks the block's sum as before. `make_show.py` assembles the boot twice, first for the address of
+`load` that the code needs, then with the code's length, and checks that nothing in the boot moved.
+
+A failed load no longer waits for the next pilot: like `LOAD`, it stops with the ROM's report R Tape
+loading error, and SPACE while the loader waits for a pilot with D BREAK - CONT repeats (`rst 8` with
+the ROM's codes, the border put back from `BORDCR` first). The title and the "rewind" and "Stopped."
+messages went. The loader is looking for the code's pilot 0.16 s after the BASIC block, once `CLEAR`
+and the unpacking are done, and a block still loads with a pause of 20 ms, so 150 ms leaves 0.14 s to
+spare. Between the A1 blocks, where the code calls `load` again at once, the blocks load with no pause
+at all on the core; 0.1 s is kept.
+
+Packing the three parts with ZX0 into one A1 block was tried on the way: 4,024 bytes, unpacked with the
+REM stub's copy of `dzx0_standard`, which the show started 3.8 s sooner. The demo keeps the blocks
+plain, as they are on the other branches, and loads the screen straight into the display.
+
+| | standard ROM blocks, program in the REM, payload as it is | F10, program in the REM, payload packed | F10, only the loader in the REM, payload packed | F10, only the loader in the REM, plain blocks (the default) |
+|---|---|---|---|---|
+| bytes at ROM speed (BASIC block) | 1,493 | 1,502 | 693 | 688 |
+| ROM stage | 17.7 s | 10.9 s | 7.0 s | 7.0 s |
+| A1 on tape, with its pauses | 6.8 s | 1.3 s | 1.4 s | 5.6 s |
+| from the last A1 block's end to the show | 0.24 s | 0.53 s | 0.60 s | 0.30 s |
+| **the show starts** | **23.7 s** | **12.6 s** | **9.0 s** | **12.8 s** |
+| whole tape | 24.5 s | 12.2 s | 8.5 s | 12.6 s |
+
+Times from the start of the tape on the core's 48K (the packed columns were built and measured on the
+way, and are not kept as options). Unpacking 21 KB with the standard unpacker took 0.29 s, and the sum
+check takes 0.16 s. `tests/test_digshow.py` runs the tape on the 48K, 128K and +3, from the TZX and the
+WAVs, and checks reports D and R.
 
 ## What it does not cover
 
