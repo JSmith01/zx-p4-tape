@@ -19,10 +19,14 @@ lib:
 example:
 	$(PYTHON) example/make_example.py --sjasmplus "$(SJASMPLUS)" --zx0 "$(ZX0)"
 
-# The demo tape kept at the top of the repository: rebuild and copy it after
-# changing the demo or the loader.
+# The demo tape kept at the top of the repository, and its ROM-format
+# baseline in tapes/: rebuild and copy them after changing the demo or the
+# loader. The other tapes in tapes/ come from the experiment branches.
 tapes: example
 	cp build/example/p4demo.tzx build/example/p4demo.pzx .
+	$(PYTHON) example/make_example.py --rom --sjasmplus "$(SJASMPLUS)" --zx0 "$(ZX0)"
+	cp build/example-rom/romdemo.tzx tapes/rom.tzx
+	cp build/example-rom/romdemo.pzx tapes/rom.pzx
 
 # Films of the demo loading in P4 and, for comparison, in the ROM format, on
 # the Z80 core: 1080p50 movies and thumbnails in build/videos/. Needs macOS for

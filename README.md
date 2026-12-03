@@ -68,16 +68,16 @@ code is laid out around it. Reed-Solomon's figures are estimates for a loader no
 
 | approach | branch | kbps: line / 16 KB | demo tape | loader, bytes | work RAM, bytes |
 |---|---|---|---|---|---|
-| **ROM loader** (baseline) | - | 1.37 / 1.34 | 118.0 s, [video](https://youtu.be/YK2aR1u6R0g) | 198, in ROM | none, the stack only |
-| **P4 570** | `main` | 3.51 / 2.68 | 71.8 s, [video](https://youtu.be/R5TKVXajMpU) | 1,153 (894 packed) | 1,280, and 256 a parity group |
+| **ROM loader** (baseline) | - | 1.37 / 1.34 | 118.0 s, [video](https://youtu.be/YK2aR1u6R0g), [TZX](tapes/rom.tzx), [PZX](tapes/rom.pzx) | 198, in ROM | none, the stack only |
+| **P4 570** | `main` | 3.51 / 2.68 | 71.8 s, [video](https://youtu.be/R5TKVXajMpU), [TZX](p4demo.tzx), [PZX](p4demo.pzx) | 1,153 (894 packed) | 1,280, and 256 a parity group |
 | **P4 + CRC-aided repair and a sync flywheel** | `experiment/p4-repair-sync` | 3.51 / 2.68 | 71.8 s | 2,511 (1,884 packed) | 4,224, and 256 a parity group |
 | **Reed-Solomon in each chunk** (t = 4, model) | `experiment/reed-solomon` | 3.51 / 2.54 | - | about 2,400: P4 and the decoder (974) and its use (estimate) | P4's, and 753 for the decoder (512 of tables, 241 page) and a few hundred of slots (estimate) |
 | **4B5B NRZI**, c = 570 (model) | `experiment/nrz-4b5b` | 4.91 / 3.56 | - | not built | - |
 | ... + J K markers every 4 bytes, placed by time, + repair (model) | `experiment/nrz-4b5b` | 3.93 / 2.95 | - | not built | - |
-| ... Z80 demo, c = 1000 | `experiment/nrz-4b5b` | 2.80 / 2.73 | 82.8 s, [video](https://youtu.be/GICGGUmvOkk) | 832, and alignment to a page | 512 |
-| **FM**, window 570 T (Z80 demo) | `experiment/fm-manchester` | 3.07 / 3.02 | 77 s, [video](https://youtu.be/fP78RxtB6g4) | 783, and alignment to a page | 512 |
-| **MFM**, window 285 T, shortest pulse 570 T (Z80 demo) | `experiment/fm-manchester` | 6.14 / 6.05 | 49 s, [video](https://youtu.be/roYs1J7nXws) | 889, and alignment to a page | 512 |
-| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | 27.8 / 26.6 | 25.4 s, [video](https://youtu.be/SLTfh1InJJY) | 2,652 (744 packed, unpacker included) | none, the stack only |
+| ... Z80 demo, c = 1000 | `experiment/nrz-4b5b` | 2.80 / 2.73 | 82.8 s, [video](https://youtu.be/GICGGUmvOkk), [TZX](tapes/nrz-4b5b-c1000.tzx), [PZX](tapes/nrz-4b5b-c1000.pzx) | 832, and alignment to a page | 512 |
+| **FM**, window 570 T (Z80 demo) | `experiment/fm-manchester` | 3.07 / 3.02 | 77 s, [video](https://youtu.be/fP78RxtB6g4), [TZX](tapes/fm-h570.tzx), [PZX](tapes/fm-h570.pzx) | 783, and alignment to a page | 512 |
+| **MFM**, window 285 T, shortest pulse 570 T (Z80 demo) | `experiment/fm-manchester` | 6.14 / 6.05 | 49 s, [video](https://youtu.be/roYs1J7nXws), [TZX](tapes/mfm-285.tzx), [PZX](tapes/mfm-285.pzx) | 889, and alignment to a page | 512 |
+| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | 27.8 / 26.6 | 25.4 s, [video](https://youtu.be/SLTfh1InJJY), [TZX](tapes/digital-a1.tzx), [PZX](tapes/digital-a1.pzx) | 2,652 (744 packed, unpacker included) | none, the stack only |
 
 **Reliability.** The deck columns count right loads of a 2 KB block out of 24, with `(n)` after a
 second pass. ROM and P4 are the Z80 loaders with P4's 8+1 parity. "Model" rows are the Python model
@@ -123,18 +123,22 @@ What came out of them:
 - Everything is simulation. Real cassettes and players decide between these, starting with the probe
   tape and a P4 WAV on a real 128K.
 
-**Videos.** The demo loading in each format that has one, filmed on the Z80 core through the 48K ROM:
-power-on, `LOAD ""`, the whole tape with its sound, then 30 s of the show. All six are in one
-[YouTube playlist](https://www.youtube.com/playlist?list=PLa07wGtQAYno):
+**Videos and tapes.** The demo loading in each format that has one, filmed on the Z80 core through the
+48K ROM: power-on, `LOAD ""`, the whole tape with its sound, then 30 s of the show. All six are in one
+[YouTube playlist](https://www.youtube.com/playlist?list=PLa07wGtQAYno). The tapes are the ones filmed,
+to `LOAD ""` in an emulator that plays pulses at their exact lengths, such as Fuse (see
+[docs/integration.md](docs/integration.md)). They are built from the branches; P4's are at the top of
+the repository, the rest in `tapes/`. A1 is meant for a CD or a lossless player, as a WAV that its branch
+builds (`make dig-show`); its TZX and PZX show it in an emulator.
 
-| format | tape | video |
-|---|---|---|
-| ROM format (baseline) | 118.0 s | [youtu.be/YK2aR1u6R0g](https://youtu.be/YK2aR1u6R0g) |
-| P4 570 | 71.8 s | [youtu.be/R5TKVXajMpU](https://youtu.be/R5TKVXajMpU) |
-| 4B5B NRZI, cell 1000 T (Z80 demo) | 82.8 s | [youtu.be/GICGGUmvOkk](https://youtu.be/GICGGUmvOkk) |
-| FM, window 570 T (Z80 demo) | 77 s | [youtu.be/fP78RxtB6g4](https://youtu.be/fP78RxtB6g4) |
-| MFM, window 285 T (Z80 demo) | 49 s | [youtu.be/roYs1J7nXws](https://youtu.be/roYs1J7nXws) |
-| Digital A1 | 25.4 s | [youtu.be/SLTfh1InJJY](https://youtu.be/SLTfh1InJJY) |
+| format | tape | video | tape files |
+|---|---|---|---|
+| ROM format (baseline) | 118.0 s | [youtu.be/YK2aR1u6R0g](https://youtu.be/YK2aR1u6R0g) | [TZX](tapes/rom.tzx), [PZX](tapes/rom.pzx) |
+| P4 570 | 71.8 s | [youtu.be/R5TKVXajMpU](https://youtu.be/R5TKVXajMpU) | [TZX](p4demo.tzx), [PZX](p4demo.pzx) |
+| 4B5B NRZI, cell 1000 T (Z80 demo) | 82.8 s | [youtu.be/GICGGUmvOkk](https://youtu.be/GICGGUmvOkk) | [TZX](tapes/nrz-4b5b-c1000.tzx), [PZX](tapes/nrz-4b5b-c1000.pzx) |
+| FM, window 570 T (Z80 demo) | 77 s | [youtu.be/fP78RxtB6g4](https://youtu.be/fP78RxtB6g4) | [TZX](tapes/fm-h570.tzx), [PZX](tapes/fm-h570.pzx) |
+| MFM, window 285 T (Z80 demo) | 49 s | [youtu.be/roYs1J7nXws](https://youtu.be/roYs1J7nXws) | [TZX](tapes/mfm-285.tzx), [PZX](tapes/mfm-285.pzx) |
+| Digital A1 | 25.4 s | [youtu.be/SLTfh1InJJY](https://youtu.be/SLTfh1InJJY) | [TZX](tapes/digital-a1.tzx), [PZX](tapes/digital-a1.pzx) |
 
 `make videos` films the P4 and ROM ones again into `build/videos/` (macOS). Each experiment branch
 films its own with the `video.py` in its folder (`nrz/`, `bi/`, `dig/`), as that folder's README says.
@@ -151,6 +155,7 @@ films its own with the `video.py` in its folder (`nrz/`, `bi/`, `dig/`), as that
 | `tools/p4tape.py`, `tools/zxtap.py` | Tape writer (TZX, PZX, WAV), standard blocks and a BASIC tokenizer. |
 | `tools/p4build.py` | Configured binaries with `.inc`, `.h` and `.json` symbol files. |
 | `tools/gen_timing.py` | Derives `src/p4timing.inc` from the T-states of `p4fast.asm`. |
+| `tapes/` | The demo as filmed in the ROM format and the experimental formats, as TZX and PZX (P4's is at the top). |
 | `example/` | The demo: a BASIC loader with the demo code packed in a REM line, then a screen and 14 KB in P4. The block holds a short show for the 48K and later: a dancing figure in colour and a two-voice beeper tune (`example/w87/`). `make_example.py --rom` builds the same demo in the ROM format, as a baseline, and `video.py` films either. |
 | `sim/` | Z80 core with per-model contention, tape-deck model, test harness, `sweep.py` (fault sweep against the ROM). |
 | `tests/` | The test suite. |
