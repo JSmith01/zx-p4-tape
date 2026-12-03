@@ -9,8 +9,11 @@
      LOAD "", play the tape; the ROM loads the BASIC and the code, the code
      loads the screen in NRZ and shows it.
   4. The P4 demo with its tape in NRZ (nrz/make_show.py) the same way, as
-     tests/test_example.py runs it: the show plays and the demo returns to
-     BASIC with 0 OK.
+     tests/test_example.py runs it: the REM line's loader (nrz/boot.asm)
+     loads the code, the code loads the screen and the block, the show
+     plays and the demo returns to BASIC with 0 OK. SPACE while the loader
+     waits for the code's pilot ends in report D, and a dropout in the
+     block in report R Tape loading error, as LOAD gives.
   5. Save, then load: straight, and through the simulated decks. Every
      block must load on the clean and good decks and on the worn deck
      without its dropouts. With them, and on the bad deck, it only reports:
@@ -226,20 +229,23 @@ def demo(job):
     return name, ok, f'result {result}, screen {"right" if shown else "wrong"}, {(cpu.t - t0) / 3_500_000:.0f} s of tape'
 
 
+REPORT_D = 0x0c                                         # D BREAK - CONT repeats
+
+
 def show_demo(job):
-    """nrz/make_show.py's tape played to the ROM, as test_example.run."""
+    """nrz/make_show.py's tape played to the ROM, as test_example.run.
+    case: '' to the show, 'space' for SPACE in the pause before the code's
+    pilot, 'dropout' for 2 ms with no edges in the middle of the block."""
     import test_example as tx
     import make_show
-    deck_name, machine = job
-    name = f'show tape, {deck_name}, {machine}'
+    deck_name, machine, case = job
+    name = f'show tape, {deck_name}, {machine}' + {'': '', 'space': ', SPACE before the code',
+                                                   'dropout': ', a dropout in the block'}[case]
     with tempfile.TemporaryDirectory() as tmp:
-        blocks, scr, data = make_show.build(Path(tmp))
-        sym = {}
-        for line in Path(tmp, 'show.sym').read_text().splitlines():
-            m = re.match(r'(\S+):\s+EQU\s+0x([0-9A-Fa-f]+)', line)
-            if m:
-                sym[m.group(1)] = int(m.group(2), 16)
-    pulses = make_show.tape_pulses(blocks, scr, data)
+        blocks, code, scr, data = make_show.build(Path(tmp))
+        sym = make_show.symbols(Path(tmp) / 'nrzshow.sym')
+    spans = []
+    pulses = make_show.tape_pulses(blocks, code, scr, data, spans=spans)
     cpu = tx.booted(machine)
     if cpu is None:
         return name, False, 'the ROM did not boot'
@@ -249,15 +255,29 @@ def show_demo(job):
         cpu.run(frozenset(), cpu.t + 1)
         if key != KEYS[-1] and cpu.run(frozenset({WAIT_KEY}), cpu.t + 10_000_000) is None:
             return name, False, 'the editor did not take the keys'
+    clock = channel.CLOCK_48 if machine == '48k' else channel.CLOCK_128
+    lead = 0.3                                          # channel.ideal's and channel.play's
     if deck_name == 'clean':
-        edges, first, end = channel.ideal(pulses, clock=channel.CLOCK_48)
+        edges, first, end = channel.ideal(pulses, clock=channel.CLOCK_48, lead=lead)
+        clock = channel.CLOCK_48
     else:
-        deck = DECKS[deck_name].but(clock=channel.CLOCK_48 if machine == '48k' else channel.CLOCK_128)
+        deck = DECKS[deck_name].but(clock=clock)
         edges, first, end = channel.play(pulses, deck, seed=5)
-    ear = Ear([e + cpu.t for e in edges], first)
-    shown = [0]
-    cpu.port_in = harness.Space(ear, lambda: shown[0] >= tx.SHOW_FRAMES, cpu.frame)
+    at = lambda t: (lead + t / channel.TAPE_CLOCK) * clock   # noqa: E731  tape T -> machine T
+    if case == 'dropout':                               # remove an even number of edges in 2 ms
+        mid = at(sum(spans[2]) / 2)
+        gap = [e for e in edges if mid <= e < mid + 0.002 * clock]
+        drop = set(gap[:len(gap) // 2 * 2])
+        edges = [e for e in edges if e not in drop]
     t0 = cpu.t
+    ear = Ear([e + t0 for e in edges], first)
+    shown = [0]
+    if case == 'space':                                 # half a second before the code's pilot
+        press = t0 + at(spans[0][0]) - 0.5 * clock
+        ready = lambda: cpu.t >= press                  # noqa: E731
+    else:
+        ready = lambda: shown[0] >= tx.SHOW_FRAMES      # noqa: E731
+    cpu.port_in = harness.Space(ear, ready, cpu.frame)
     stop = tx.show(cpu, sym, shown, cpu.t + int(end) + 10 * 3_546_900)
     screen_ok = all(cpu.mem[0x4000 + tx.figure.screen_addr(r, y, c)] == scr[tx.figure.screen_addr(r, y, c)]
                     and cpu.mem[0x5800 + r * 32 + c] == scr[6144 + r * 32 + c]
@@ -266,11 +286,18 @@ def show_demo(job):
                             and tx.figure.FIG_COL <= c < tx.figure.FIG_COL + tx.figure.FIG_W))
     data_ok = bytes(cpu.mem[0xc000:0xc000 + len(data)]) == data
     result, report = cpu.mem[sym['result']], cpu.mem[tx.ERR_NR]
-    ok = (stop == tx.MAIN_4 and report == 0xff and result == 0 and screen_ok and data_ok
-          and shown[0] >= tx.SHOW_FRAMES)
-    return name, ok, (f'reported {"0 OK" if stop == tx.MAIN_4 and report == 0xff else (stop, report)}, '
+    said = {0xff: '0 OK', REPORT_D: 'D BREAK', tx.TAPE_ERROR: 'R Tape loading error'}.get(report, report)
+    if stop != tx.MAIN_4:
+        ok = False
+    elif case == 'space':
+        ok = report == REPORT_D and shown[0] == 0
+    elif case == 'dropout':
+        ok = report == tx.TAPE_ERROR and screen_ok and shown[0] == 0
+    else:
+        ok = report == 0xff and result == 0 and screen_ok and data_ok and shown[0] >= tx.SHOW_FRAMES
+    return name, ok, (f'reported {said if stop == tx.MAIN_4 else stop}, '
                       f'result {result}, screen {screen_ok}, data {data_ok}, show {shown[0]} frames, '
-                      f'{(cpu.t - t0) / 3_500_000:.0f} s')
+                      f'{(cpu.t - t0) / clock:.0f} s')
 
 
 DECKS = {'good': channel.GOOD,
@@ -317,11 +344,14 @@ def main():
     demos = [('clean', '48k'), ('worn, no dropouts', '128k')] if ROM.exists() else []
     if not demos:
         print(f'no 48K ROM at {ROM}: the demo tape is not checked')
+    shows = [(d, m, '') for d, m in demos]
+    shows += [('clean', '48k', 'space'), ('clean', '48k', 'dropout'), ('worn, no dropouts', '128k', 'dropout')] \
+        if demos else []
     with ProcessPoolExecutor() as pool:
         for name, ok, detail in pool.map(demo, demos):
             print(('ok   ' if ok else 'FAIL ') + name + ': ' + detail)
             check(ok, name)
-        for name, ok, detail in pool.map(show_demo, demos):
+        for name, ok, detail in pool.map(show_demo, shows):
             print(('ok   ' if ok else 'FAIL ') + name + ': ' + detail)
             check(ok, name)
         for deck_name, cell, ok, a in pool.map(trip, jobs):

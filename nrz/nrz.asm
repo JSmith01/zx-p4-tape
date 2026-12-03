@@ -30,6 +30,7 @@
 ; margin.
 ;
 ; NRZ_WORK: 1024 bytes, page-aligned, for tables built at run time.
+; NRZ_LOAD_ONLY = 1 leaves the saver out.
 ;
 ; How the loader times a half: a sampling loop of 40 T counts passes in B.
 ; Every path from one edge back into a loop takes 40k + 8 T and starts the
@@ -46,6 +47,9 @@ NRZ_PILOT   EQU 1024
     ENDIF
     IF ! EXIST NRZ_WORK
 NRZ_WORK    EQU $b000
+    ENDIF
+    IF ! EXIST NRZ_LOAD_ONLY
+NRZ_LOAD_ONLY EQU 0
     ENDIF
 
     ASSERT NRZ_CELL >= 400 && NRZ_CELL <= 1600
@@ -122,6 +126,8 @@ TE      EQU NRZ_WORK + 768
     ENDM
 
 ; ---------------------------------------------------------------- save
+
+    IF ! NRZ_LOAD_ONLY
 
 ; One cell: the next bit of DE out, an edge if it is a 1. 53 T either way,
 ; the OUT starting 30 T in.
@@ -297,6 +303,7 @@ codes:                          ; 4B5B, as in FDDI and 100BASE-X
 
 s_crc:      dw 0
 s_phase:    db 0
+    ENDIF
 
 ; ---------------------------------------------------------------- load
 

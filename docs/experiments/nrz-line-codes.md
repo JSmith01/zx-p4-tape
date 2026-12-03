@@ -346,7 +346,11 @@ trade is worth it still depends on what real decks suffer from.
 checked by a CRC-16. It has no markers, repair, parity or chunks. It uses a cell of 1000 T by default
 (400 to 1600 assemble), and the loader keeps a bias for each level, measured on the pilot.
 `nrz/make_demo.py` builds a tape: a BASIC loader and the code in the ROM format, then a screen in NRZ.
-The demo shows the screen, and then S saves it and L loads one. See `nrz/README.md`.
+The demo shows the screen, and then S saves it and L loads one. `nrz/make_show.py` builds the P4
+demo's tape in NRZ. The REM line of its BASIC loader holds only the loader and a boot, 894 bytes (677
+packed). They load three NRZ blocks: the demo's code (914 bytes), the screen and the 14 KB block, in
+81.7 s of tape. A block that fails to load ends in report R Tape loading error, as LOAD does. See
+`nrz/README.md`.
 
 ### How it reads
 
@@ -372,8 +376,10 @@ About 1.2 KB of code with its aligned page, and 1 KB of tables at `NRZ_WORK`.
 
 ### Results
 
-The saver's edges match `tools/nrztape.py` to the T-state. The demo tape loads through the 48K ROM
-on the Z80 core: clean on a 48K, and through the worn deck without dropouts on a 128K. A 2 KB block,
+The saver's edges match `tools/nrztape.py` to the T-state. The demo tape and the show tape load through
+the 48K ROM on the Z80 core: clean on a 48K, and through the worn deck without dropouts on a 128K. The
+show tape stops with report R when 2 ms of its 14 KB block go missing, and with report D for SPACE
+before the code's pilot. A 2 KB block,
 saved by the Z80 saver and loaded by the Z80 loader through `sim/channel.py`, over 24 seeds:
 
 | cell | tape for 2 KB, s | good | worn | worn, no dropouts | bad | bad, no dropouts |

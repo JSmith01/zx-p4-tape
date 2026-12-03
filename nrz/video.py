@@ -85,13 +85,9 @@ def picture(mem, borders, flash, table):
 
 
 def film(show_seconds, out):
-    blocks, scr, data = make_show.build(out / 'show')
-    sym = {}
-    for line in (out / 'show' / 'show.sym').read_text().splitlines():
-        name, _, val = line.partition(': EQU ')
-        if val:
-            sym[name.strip()] = int(val, 16)
-    pulses = make_show.tape_pulses(blocks, scr, data)
+    blocks, code, scr, data = make_show.build(out / 'show')
+    sym = make_show.symbols(out / 'show' / 'nrzshow.sym')
+    pulses = make_show.tape_pulses(blocks, code, scr, data)
 
     outs = []                                           # (t, value) of every OUT to $FE
 
