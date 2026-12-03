@@ -184,7 +184,7 @@ def control():
 
 def rom_stage():
     t = nrz.rom_stage(len(digrun.build('A1')[0]))
-    return 'ROM stage of the A1 loader in a REM line: 23 s', 22.5 < t < 24, f'{t:.2f} s'
+    return 'ROM stage of the A1 loader in a REM line: 14 s', 13.5 < t < 14.5, f'{t:.2f} s'
 
 
 def packed():
@@ -204,7 +204,7 @@ def packed():
     cpu.pc, cpu.sp = 0x6000, 0x5ff0
     stop = cpu.run(frozenset([sym['done']]), 10_000_000)
     ok = stop == sym['done'] and bytes(cpu.mem[0x8000:0x8000 + len(a1)]) == a1
-    ok = ok and len(pk) <= 700 and cpu.t < 200_000
+    ok = ok and len(pk) <= 520 and cpu.t < 100_000
     return 'ZX0-packed A1 loader unpacks to itself', ok, f'{len(a1)} -> {len(pk)} bytes, {cpu.t} T'
 
 
