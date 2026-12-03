@@ -48,8 +48,8 @@ def load(out=OUT):
         m = re.match(r'(\S+):\s+EQU\s+0x([0-9A-Fa-f]+)', line)
         if m:
             sym[m.group(1)] = int(m.group(2), 16)
-    return ((out / info['code']).read_bytes(), (out / info['screen']).read_bytes(),
-            (out / info['data']).read_bytes(), sym)
+    return ((out / info['boot']).read_bytes(), (out / info['code']).read_bytes(), info['code_at'],
+            (out / info['screen']).read_bytes(), (out / info['data']).read_bytes(), sym)
 
 
 def pictures():
@@ -64,12 +64,13 @@ class Show:
     """play.asm running on a fresh machine; `frames` frames, then a key."""
 
     def __init__(self, machine, frames, out=OUT, frame_offset=0, coarse=None, fine=None):
-        code, scr, data, sym = load(out)
+        boot, code, code_at, scr, data, sym = load(out)
         self.sym, self.machine = sym, machine
         cpu = self.cpu = Z80(machine=machine)
         if ROM.exists():
             cpu.mem[0:16384] = ROM.read_bytes()
-        cpu.mem[0x8000:0x8000 + len(code)] = code
+        cpu.mem[0x8000:0x8000 + len(boot)] = boot
+        cpu.mem[code_at:code_at + len(code)] = code
         cpu.mem[0x4000:0x5b00] = scr
         cpu.mem[0xc000:0xc000 + len(data)] = data
         if coarse is not None:                          # --sweep: patch the models table

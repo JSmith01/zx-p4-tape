@@ -1,17 +1,20 @@
-"""Build the demo tape: a BASIC loader in the ROM format with the demo code
-packed in its REM line, then a screen and a 14 KB block in P4 (profile 570
-unless --profile says otherwise, parity after every 8). The screen and the
-block come from w87/figure.py and w87/notes.py.
+"""Build the demo tape: a BASIC loader in the ROM format with the demo's boot
+(the P4 loader and its glue) packed in its REM line, then in P4 the demo
+code, a screen and a 14 KB block (profile 570 unless --profile says
+otherwise, parity after every 8). The screen and the block come from
+w87/figure.py and w87/notes.py.
 
     python3 example/make_example.py [--sjasmplus PATH] [--zx0 PATH] [--out build/example]
 
 Writes OUT/p4demo.tzx, .pzx and .wav, OUT/p4demo-rom.tap with the tape's
 standard blocks, and OUT/p4demo.json with the payloads' file names for
-tests/test_example.py.
+tests/test_example.py: boot.bin (at $8000), code.bin (at code_at), the P4
+blocks in tape order, and demo.sym with both parts' symbols.
 
 With --rom it builds the baseline instead, into build/example-rom: the same
-demo with the screen and the block as headerless ROM-format blocks, loaded
-by the ROM's LD-BYTES (demo.asm with DEMO_ROM). Its files are romdemo.*.
+demo with the code, the screen and the block as headerless ROM-format
+blocks, loaded by the ROM's LD-BYTES (demo.asm with DEMO_ROM). Its files are
+romdemo.*.
 """
 
 import argparse
@@ -53,6 +56,16 @@ def block():
     return bytes(data), at_lower, at_upper
 
 
+def symbols(path):
+    """sjasmplus's symbol file as a dict."""
+    sym = {}
+    for line in path.read_text().splitlines():
+        name, _, val = line.partition(': EQU ')
+        if val:
+            sym[name.strip()] = int(val, 16)
+    return sym
+
+
 def build(out, sjasmplus, zx0, profile='570', track=True, rom=False, define=()):
     """Build the demo into OUT and return its p4tape.Tape."""
     name = 'romdemo' if rom else 'p4demo'
@@ -69,30 +82,34 @@ def build(out, sjasmplus, zx0, profile='570', track=True, rom=False, define=()):
                                        f'P4_PROFILE equ {profile}\n'
                                        f'P4_TRACK equ {1 if track else 0}\n')
     define = [*define, '-DDEMO_ROM=1'] if rom else list(define)
-    subprocess.run([sjasmplus, '--nologo', '--msg=war', f'-I{out}', *define, f'--raw={out / "demo.bin"}',
+    subprocess.run([sjasmplus, '--nologo', '--msg=war', f'-I{out}', *define, f'--outprefix={out}/',
                     f'--sym={out / "demo.sym"}', str(ROOT / 'example' / 'demo.asm')], check=True)
-    code = (out / 'demo.bin').read_bytes()
-    subprocess.run([zx0, '-f', str(out / 'demo.bin'), str(out / 'demo.zx0')], check=True,
+    sym = symbols(out / 'demo.sym')
+    boot = (out / 'boot.bin').read_bytes()
+    code = (out / 'code.bin').read_bytes()
+    assert sym['CODE_AT'] == 0x8000 + len(boot) and sym['CODE_LEN'] == len(code)
+    subprocess.run([zx0, '-f', str(out / 'boot.bin'), str(out / 'boot.zx0')], check=True,
                    stdout=subprocess.DEVNULL)
-    subprocess.run([sjasmplus, '--nologo', '--msg=war', f'-I{out}', f'-DDEMO_LEN={len(code)}',
+    subprocess.run([sjasmplus, '--nologo', '--msg=war', f'-I{out}', f'-DBOOT_LEN={len(boot)}',
                     f'--raw={out / "remstub.bin"}', str(ROOT / 'example' / 'remstub.asm')], check=True)
     stub = (out / 'remstub.bin').read_bytes()
     tape = p4tape.Tape()
     tape.rom_basic(name, BASIC, autostart=2, rem_code={1: stub})
     zxtap.write_tap(out / f'{name}-rom.tap', [it.payload for it in tape.items])
-    if rom:
-        tape.rom(zxtap.data_block(scr))
-        tape.rom(zxtap.data_block(data))
-    else:
-        tape.p4(scr, 1, group=8, profile=profile)
-        tape.p4(data, 2, group=8, profile=profile)
+    blocks = [('code.bin', sym['CODE_ID']), ('screen.scr', sym['SCREEN_ID']), ('data.bin', sym['DATA_ID'])]
+    for fname, block_id in blocks:
+        if rom:
+            tape.rom(zxtap.data_block((out / fname).read_bytes()))
+        else:
+            tape.p4((out / fname).read_bytes(), block_id, group=sym['GROUP'], profile=profile)
     tape.write_tzx(out / f'{name}.tzx')
     tape.write_pzx(out / f'{name}.pzx')
     tape.write_wav(out / f'{name}.wav')
-    (out / f'{name}.json').write_text(json.dumps({'code': 'demo.bin', 'symbols': 'demo.sym',
-                                                  'stub': 'remstub.bin', 'rom_blocks': f'{name}-rom.tap',
-                                                  'screen': 'screen.scr', 'data': 'data.bin'}) + '\n')
-    print(f'{name}: code {len(code)} bytes, {len(stub)} packed in the REM line, '
+    (out / f'{name}.json').write_text(json.dumps({
+        'boot': 'boot.bin', 'code': 'code.bin', 'code_at': sym['CODE_AT'], 'symbols': 'demo.sym',
+        'stub': 'remstub.bin', 'rom_blocks': f'{name}-rom.tap', 'screen': 'screen.scr', 'data': 'data.bin',
+        'p4_blocks': [] if rom else [[f, i, sym['GROUP']] for f, i in blocks]}) + '\n')
+    print(f'{name}: boot {len(boot)} bytes, {len(stub)} packed in the REM line; code {len(code)} bytes; '
           f'tape {tape.duration():.1f} s -> {out}')
     return tape
 

@@ -1,10 +1,12 @@
 """The demo end to end on the Z80 core: boot the 48K ROM, type LOAD "", and
 play the whole demo tape to it (clean, then through the worn deck, on a 48K
 and a 128K). The ROM loads the BASIC loader, which runs the REM line's code;
-that unpacks the demo, which loads the P4 blocks, plays the show until a
-key is pressed (here after SHOW_FRAMES frames) and returns to BASIC.
+that unpacks the boot, which loads the demo code in P4; the code loads the
+other P4 blocks, plays the show until a key is pressed (here after
+SHOW_FRAMES frames) and returns to BASIC.
 The REM line's code is also run on its own from another address, as it
-would be with Interface 1 or TR-DOS moving the program.
+would be with Interface 1 or TR-DOS moving the program, and SPACE is held
+while the code loads and while the screen loads.
 
     python3 tests/test_example.py           # builds the example first
 """
@@ -48,14 +50,16 @@ def load_info():
     return info, sym
 
 
-def tape_pulses(info, scr, data):
+def tape_pulses(info):
     """The demo tape as one pulse list, each block followed by a second of
-    silence as the tape writer puts it."""
+    silence as the tape writer puts it: the BASIC loader, then the code, the
+    screen and the block in P4."""
     pulses = []
     for block in zxtap.tap_blocks(OUT / info['rom_blocks']):
         pulses += p4format.rom_pulses(block) + [SECOND]
-    pulses += p4format.block_pulses(scr, 1, 8) + [SECOND]
-    return pulses + p4format.block_pulses(data, 2, 8)
+    for fname, block_id, group in info['p4_blocks']:
+        pulses += p4format.block_pulses((OUT / fname).read_bytes(), block_id, group) + [SECOND]
+    return pulses[:-1]
 
 
 def booted(machine):
@@ -88,7 +92,7 @@ def run(job):
     data = (OUT / info['data']).read_bytes()
     deck = None if deck_name == 'clean' else channel.DECKS[deck_name].but(
         clock=channel.CLOCK_48 if machine == '48k' else channel.CLOCK_128)
-    pulses = tape_pulses(info, scr, data)
+    pulses = tape_pulses(info)
 
     name = f'demo, {deck_name} tape, {machine}, seed {seed}'
     cpu = booted(machine)
@@ -137,10 +141,10 @@ def run(job):
 
 
 def relocated(at):
-    """The REM line's code run from `at` unpacks the demo at $8000."""
+    """The REM line's code run from `at` unpacks the boot at $8000."""
     info, _ = load_info()
     stub = (OUT / info['stub']).read_bytes()
-    code = (OUT / info['code']).read_bytes()
+    boot = (OUT / info['boot']).read_bytes()
     cpu = booted(None)
     cpu.mem[at:at + len(stub)] = stub
     cpu.b, cpu.c = at >> 8, at & 255                    # USR passes its address in BC
@@ -148,8 +152,31 @@ def relocated(at):
     cpu.pc = at
     t0 = cpu.t
     stop = cpu.run(frozenset({0x8000}), cpu.t + 10 * 3_546_900)
-    ok = stop == 0x8000 and bytes(cpu.mem[0x8000:0x8000 + len(code)]) == code
-    return f'REM code run from {at}', ok, f'unpacked {len(code)} bytes in {(cpu.t - t0) / 3_546.9:.0f} ms'
+    ok = stop == 0x8000 and bytes(cpu.mem[0x8000:0x8000 + len(boot)]) == boot
+    return f'REM code run from {at}', ok, f'unpacked {len(boot)} bytes in {(cpu.t - t0) / 3_546.9:.0f} ms'
+
+
+def stopped(part):
+    """SPACE held with no tape, from the boot (loading the code) or from the
+    code (loading the screen): "Stopped." on row 21 and back to BASIC."""
+    info, sym = load_info()
+    boot = (OUT / info['boot']).read_bytes()
+    code = (OUT / info['code']).read_bytes()
+    cpu = booted('48k')
+    cpu.mem[0x8000:0x8000 + len(boot)] = boot
+    if part == 'code':
+        cpu.mem[info['code_at']:info['code_at'] + len(code)] = code
+    back = 0x7f00
+    cpu.sp = 0x7ff0
+    cpu.mem[0x7ff0], cpu.mem[0x7ff1] = back & 255, back >> 8
+    cpu.pc = 0x8000 if part == 'boot' else info['code_at']
+    cpu.port_in = lambda port, t: 0xff if port & 1 or port & 0x8000 else 0xfe
+    stop = cpu.run(frozenset({back}), cpu.t + 60 * 3_546_900)
+    glyph = 0x3d00 + 8 * (ord('S') - 32)                # the ROM's font
+    shown = bytes(cpu.mem[0x50a0 + 256 * y] for y in range(8)) == bytes(cpu.mem[glyph:glyph + 8])
+    ok = stop == back and cpu.sp == 0x7ff2 and shown and (part == 'boot' or cpu.mem[sym['result']] == 2)
+    return (f'SPACE while the {"code" if part == "boot" else "screen"} loads', ok,
+            f'returned {stop == back}, "S" on row 21 {shown}, result {cpu.mem[sym["result"]]}')
 
 
 def main():
@@ -157,6 +184,7 @@ def main():
     jobs = [('clean', '48k', 0), ('clean', '128k', 0), ('worn', '48k', 1), ('worn', '128k', 2)]
     with ProcessPoolExecutor() as pool:
         results = [relocated(at) for at in (23760, 23760 + 58, 24001)]
+        results += [stopped(part) for part in ('boot', 'code')]
         results += list(pool.map(run, jobs))
     failed = 0
     for name, ok, detail in results:

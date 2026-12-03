@@ -59,17 +59,17 @@ the reference.
 **Speed and memory.** Speed is in kbps: the line rate, the bits a second of the code itself, then the
 rate over a whole 16 KB block of random data, pilots and parity included, as each format's tape writer
 lays it out. The model rows have P4's chunks and 8+1 parity; the Z80 demos are one block without
-parity, and FM and MFM give their Z80 demos' figures. The demo tape is the BASIC loader, the screen
-and the 14 KB show block, whole. The loader is its code in bytes, without the saver, as `p4build.py`
-and sjasmplus give it (packed: with ZX0, as a program that compresses its code stores it). Work RAM is
+parity, and FM and MFM give their Z80 demos' figures. The demo tape is the BASIC loader, the demo code,
+the screen and the 14 KB show block, whole. The loader is its code in bytes, without the saver, as
+`p4build.py` and sjasmplus give it (packed: with ZX0, as a program that compresses its code stores it). Work RAM is
 what the loader needs besides its code and the stack; it is never stored. The Z80 demos keep two
 256-byte class tables there, and their aligned jump page costs up to 255 bytes of padding unless the
 code is laid out around it. Reed-Solomon's figures are estimates for a loader not written.
 
 | approach | branch | kbps: line / 16 KB | demo tape | loader, bytes | work RAM, bytes |
 |---|---|---|---|---|---|
-| **ROM loader** (baseline) | - | 1.37 / 1.34 | 118.0 s, [video](https://youtu.be/YK2aR1u6R0g), [TZX](tapes/rom.tzx), [PZX](tapes/rom.pzx) | 198, in ROM | none, the stack only |
-| **P4 570** | `main` | 3.51 / 2.68 | 71.8 s, [video](https://youtu.be/R5TKVXajMpU), [TZX](p4demo.tzx), [PZX](p4demo.pzx) | 1,153 (894 packed) | 1,280, and 256 a parity group |
+| **ROM loader** (baseline) | - | 1.37 / 1.34 | 121.7 s (118.0 s as filmed), [video](https://youtu.be/YK2aR1u6R0g), [TZX](tapes/rom.tzx), [PZX](tapes/rom.pzx) | 198, in ROM | none, the stack only |
+| **P4 570** | `main` | 3.51 / 2.68 | 72.8 s (71.8 s as filmed), [video](https://youtu.be/R5TKVXajMpU), [TZX](p4demo.tzx), [PZX](p4demo.pzx) | 1,153 (894 packed) | 1,280, and 256 a parity group |
 | **P4 + CRC-aided repair and a sync flywheel** | `experiment/p4-repair-sync` | 3.51 / 2.68 | 71.8 s | 2,511 (1,884 packed) | 4,224, and 256 a parity group |
 | **Reed-Solomon in each chunk** (t = 4, model) | `experiment/reed-solomon` | 3.51 / 2.54 | - | about 2,400: P4 and the decoder (974) and its use (estimate) | P4's, and 753 for the decoder (512 of tables, 241 page) and a few hundred of slots (estimate) |
 | **4B5B NRZI**, c = 570 (model) | `experiment/nrz-4b5b` | 4.91 / 3.56 | - | not built | - |
@@ -128,10 +128,12 @@ What came out of them:
 [YouTube playlist](https://www.youtube.com/playlist?list=PLa07wGtQAYno). The tapes are the ones filmed,
 to `LOAD ""` in an emulator that plays pulses at their exact lengths, such as Fuse (see
 [docs/integration.md](docs/integration.md)). They are built from the branches; P4's are at the top of
-the repository, the rest in `tapes/`. A1 is meant for a CD or a lossless player, as a WAV that its branch
-builds (`make dig-show`); its TZX and PZX show it in an emulator. They and its video are of the A1
-loader as first built (2,652 bytes, 744 packed). It now shares its samples in two tails and is 828
-bytes, 584 packed, which takes the tape to 24.5 s; it reads every half as before.
+the repository, the rest in `tapes/`. The P4 and ROM films and their tapes show the earlier layout, with
+the whole demo in the BASIC loader's REM line; the demo now loads its code as a block of its own, which
+takes its tapes to 72.8 s in P4 and 121.7 s in the ROM format. A1 is meant for a CD or a lossless player,
+as a WAV that its branch builds (`make dig-show`); its TZX and PZX show it in an emulator. They and its
+video are of the A1 loader as first built (2,652 bytes, 744 packed). It now shares its samples in two
+tails and is 828 bytes, 584 packed, which takes the tape to 24.5 s; it reads every half as before.
 
 | format | tape | video | tape files |
 |---|---|---|---|
@@ -158,7 +160,7 @@ films its own with the `video.py` in its folder (`nrz/`, `bi/`, `dig/`), as that
 | `tools/p4build.py` | Configured binaries with `.inc`, `.h` and `.json` symbol files. |
 | `tools/gen_timing.py` | Derives `src/p4timing.inc` from the T-states of `p4fast.asm`. |
 | `tapes/` | The demo as filmed in the ROM format and the experimental formats, as TZX and PZX (P4's is at the top). |
-| `example/` | The demo: a BASIC loader with the demo code packed in a REM line, then a screen and 14 KB in P4. The block holds a short show for the 48K and later: a dancing figure in colour and a two-voice beeper tune (`example/w87/`). `make_example.py --rom` builds the same demo in the ROM format, as a baseline, and `video.py` films either. |
+| `example/` | The demo: a BASIC loader with the P4 loader and its glue packed in a REM line, then the demo code, a screen and 14 KB in P4. The block holds a short show for the 48K and later: a dancing figure in colour and a two-voice beeper tune (`example/w87/`). `make_example.py --rom` builds the same demo in the ROM format, as a baseline, and `video.py` films either. |
 | `sim/` | Z80 core with per-model contention, tape-deck model, test harness, `sweep.py` (fault sweep against the ROM). |
 | `tests/` | The test suite. |
 
@@ -173,7 +175,7 @@ make test-quick # tape writer, saver, round trips, builder: about 2 minutes
 make videos     # films of the demo loading in P4 and in the ROM format, into build/videos/ (macOS)
 ```
 
-The demo tape is `build/example/p4demo.tzx`, also written as `.pzx` and `.wav`. Built copies are kept at the top of the repository, [p4demo.tzx](p4demo.tzx) and [p4demo.pzx](p4demo.pzx), to load in an emulator without building anything; `make tapes` rebuilds and refreshes them.
+The demo tape is `build/example/p4demo.tzx`, also written as `.pzx` and `.wav`. Built copies are kept at the top of the repository, [p4demo.tzx](p4demo.tzx) and [p4demo.pzx](p4demo.pzx), to load in an emulator without building anything. They are the ones filmed, with the whole demo in the REM line; `make tapes` rebuilds and refreshes them.
 
 ## Status
 
