@@ -880,14 +880,117 @@ base point, with no reload. `make dig-video` films it on the core's 48K as a 63 
 the tape's and the speaker's sound, as the NRZ and FM branches film theirs. Not yet run in an emulator or
 on a real machine.
 
+## The fast ROM stage (F)
+
+Branch `experiment/digital-rom-turbo`, 3 December 2026. Code: `dig/romfast.py`, the `rom_timing` of
+`dig/digtape.py`, the layouts of `dig/make_show.py`; tests in `tests/test_romfast.py` and
+`tests/test_digshow.py`. Simulation only.
+
+The ROM stage was most of the demo tape: 18.5 s of 25.4. Its blocks were written as the ROM saves them,
+with a 5 s pilot before the header, a 2 s pilot before the data and a 1 s pause after each, all of it
+there for a cassette deck started by hand and its motor. From a digital player none of that is needed.
+LD-BYTES itself, the same code in every model's 48 BASIC ROM, decides how short the blocks can be.
+
+### What LD-BYTES needs
+
+Measured on the Z80 core with the 48K ROM, on the 48K, 128K and +3 contention models, from ideal edges.
+
+- **The pilot.** After the first edge it sees, LD-BYTES waits about 1 s without looking (`LD-WAIT`,
+  $0415 rounds of `DJNZ`), then needs 256 pilot periods in a row of 43 to 99 counts of its 59 T loop. A
+  shorter one sends it back to the start, and to another 1 s wait. At 2168 T that is 1.32 s of pilot
+  from the moment LD-BYTES is looking: a pilot of 1.2 s fails and 1.35 s loads. The pilot half itself
+  can be 1,750 to 3,350 T; the standard 2168 T sits well inside, and a shorter one would save only
+  0.04 s a block.
+- **The pause after the header** is not needed: LD-BYTES is looking for the data's pilot 13 ms after
+  the header's last edge, once it has printed the name. The data can follow at once.
+- **A 1 bit** is a full period of 28 counts or more from `B = $B0`: halves of at least 1,312 T on the
+  48K (1,292 on the 128K and +3, whose clock is faster). The ROM writes 1,710 T, 30% over.
+- **A 0 bit** has no lower threshold of its own, but after each edge LD-BYTES spends 400 to 600 T before
+  it samples again (more after the eighth bit of a byte), and two edges inside that blind time lose a
+  bit. With 1 halves of 1,710 T, 0 halves fail below 496 T on the 48K. The two cliffs are not independent: a 0 whose edge
+  lands in the blind time is seen late, and the 1 after it reads short. So the timings were chosen by
+  searching pairs, for the least time a byte at each margin:
+
+| zero, one (T) | margin | byte with 4 ones | against the ROM's |
+|---|---|---|---|
+| 520, 1360 | 0.3% | 15,040 T | -27% |
+| 540, 1440 (**F5**) | 5.3% | 15,840 T | -23% |
+| 580, 1500 (**F10**) | 10.0% | 16,640 T | -19% |
+| 640, 1540 (**F14**) | 14.1% | 17,440 T | -15% |
+| 855, 1710 (the ROM's) | 23.1% | 20,520 T | |
+
+The margin is how much shorter every data half could be, as a share, and the block still loads: the
+worst of three machines and three data seeds, by bisection to 0.5%. Margin is cheap: the last 10% of it
+costs 8% of the time, 0.4 s on the demo's 1,650 bytes.
+
+### Through the player
+
+`dig/romfast.py --sweep` plays a 128-byte block through `sim/digital.py`'s player at both rates, at
+the points of `dig/sweep.py` that A1 was swept over, into LD-BYTES on the 48K, 128K and +3. The
+channel's error on each edge is taken from one rendering, and the margin found as above with that error
+kept.
+
+Worst margin over the 48K, 128K and +3 and two data seeds. The TZX column is the ideal edges; the axes are
+changed one at a time from the base player (output coupling 5 Hz, EAR coupling 50 Hz).
+
+| timing | kHz | TZX | base | offset 0.1 | offset 0.2 | offset 0.3 | offset 0.5 | hysteresis 0.2 | hysteresis 0.4 | level 0.25 | level 2.0 | in_highpass_hz 0.0 | in_highpass_hz 100.0 | in_highpass_hz 400.0 | in_lowpass_hz 15000.0 | in_lowpass_hz 7000.0 | clock_error -0.01 | clock_error 0.01 | corner middling | corner harsh |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| standard | 44.1 | 23.1% | 22.8% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 22.8% | 23.1% | 23.1% | 22.5% | 23.8% | 23.1% | 23.1% |
+| standard | 48 | 23.1% | 22.8% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 23.1% | 22.8% | 22.8% | 23.1% | 23.1% | 22.5% | 23.8% | 23.1% | 23.1% |
+| F14 | 44.1 | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 13.7% | 14.1% | 14.1% | 13.1% | 15.0% | 14.1% | 13.7% |
+| F14 | 48 | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 14.1% | 13.7% | 14.1% | 14.1% | 14.1% | 13.7% | 14.1% | 14.1% | 13.1% | 15.0% | 14.1% | 13.7% |
+| F10 | 44.1 | 10.0% | 9.7% | 10.0% | 9.7% | 10.0% | 9.7% | 10.0% | 9.7% | 9.7% | 10.0% | 10.0% | 9.7% | 9.7% | 10.0% | 9.7% | 9.1% | 10.9% | 10.0% | 9.7% |
+| F10 | 48 | 10.0% | 9.7% | 10.0% | 10.0% | 9.7% | 9.7% | 10.0% | 10.0% | 9.7% | 10.0% | 10.0% | 9.7% | 9.7% | 10.0% | 9.7% | 8.7% | 10.6% | 9.7% | 9.7% |
+| F5 | 44.1 | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 4.1% | 6.2% | 5.3% | 5.3% |
+| F5 | 48 | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 5.3% | 4.4% | 6.2% | 5.3% | 5.3% |
+
+The player model hardly touches the ROM stage: its edge errors are a few T against halves of 580 to
+1,500 T, and LD-BYTES times full periods, so a comparator offset, which lengthens one half and shortens
+the other, cancels in the 1 bits. A slow machine (clock -1%) takes 1% off, F10's worst point at 8.7%. Everything that fails A1 in
+its sweep (offset 0.5, EAR coupling at 400 Hz, a 7 kHz low-pass) leaves F10 with 9% or more.
+
+### The demo tape with it
+
+`make_show.py --layout fast` (the default now) writes the ROM blocks at F10. Header pilot 2.0 s and no
+pause after it, data pilot 1.6 s. Then 0.3 s before the screen: the program is in `dig.load` 0.29 s
+after the BASIC block's last edge (unpacking and `CLS`). A1's pilot of 0.21 s needs only 288 of its
+1,024 halves, so 0.15 s of slack remains. 0.1 s between the screen and the block, where `dig.load` is
+called again at once, and 0.1 s at the end.
+
+| | standard | fast |
+|---|---|---|
+| header: pilot, bits, pause | 5.0 s, 0.10 s, 1 s | 2.0 s, 0.08 s, none |
+| BASIC block (1,650 bytes, 46% ones): pilot, bits | 2.0 s, 9.4 s | 1.6 s, 7.6 s |
+| pause before the screen | 1 s | 0.3 s |
+| screen and block in A1, pause between | 4.8 s, 1 s | 4.8 s, 0.1 s |
+| **the block in** | **24.4 s** | **16.5 s** |
+| whole tape, the pause after included | 25.4 s | 16.6 s |
+| ROM stage | 18.5 s | 11.3 s |
+
+Of the 7.9 s saved, 4.4 s come from the pilots and the header's pause and 1.9 s from the bits. The
+other 1.6 s are the pauses on either side of the A1 screen. `tests/test_digshow.py` runs the whole fast
+tape from `LOAD ""` and shows the show with no reload on the 48K, 128K and +3. That covers the TZX's
+pulses, both WAVs on the 48K and 128K, and the 44.1 kHz WAV on the +3.
+
+**Why 2.0 s before the header and not 1.6 s.** The header's pilot starts the tape. A player that mutes
+the start of a track, or PLAY pressed just before ENTER, eats into it. LD-BYTES then sees its first edge
+later, and 1.32 s are still needed after it. 2.0 s leaves 0.68 s for that; the data's pilot, which
+follows the header without the player stopping, keeps 0.27 s.
+
+**What is left.** At F5 the bits would save another 0.37 s. A 1.6 s header pilot would save 0.4 s and
+a 1.4 s data pilot 0.2 s, about 1 s in all, each by cutting a margin that real players have not been
+measured against. The larger lever is the 1,650 bytes the ROM still has to load, 7.6 s even at F10:
+a kilobyte of them costs 4.7 s at F10 and 5.9 s at the ROM's timing. The probe tape keeps the standard timing,
+since it is what you play when a channel is in doubt.
+
 ## What it does not cover
 
 - **No real hardware.** Every figure is from the model and the Z80 core. The EAR input's coupling,
   threshold, hysteresis and level are guesses, and they decide the answer: with no EAR coupling A3
   loads at 36.5 kbps with a few T to spare; with 50 Hz only A1 has a clear margin. The probe tape
   is what would settle it; it is built but has not been played on a real machine.
-- **Not built:** B (full periods), F (the fast ROM stage), C (shaped NRZ), D (more
-  lengths). The TZX and PZX files, the demo tape's included, were checked against the pulse list, the
+- **Not built:** B (full periods), C (shaped NRZ), D (more lengths). F, the fast ROM stage, is
+  [above](#the-fast-rom-stage-f). The TZX and PZX files, the demo tape's included, were checked against the pulse list, the
   reference reader and the Z80 core, not in an emulator.
 - **The player** is a clean 16-bit DAC with one assumed interpolation filter. A player with a different
   filter rings differently, and the writer's precompensation is tuned to the model's. Lossy codecs,
@@ -907,7 +1010,9 @@ make test-dig                                  # the loader, the probe's quick c
 make test-probe                                # the probe against the loader on the model, a few minutes
 make dig-probe                                 # the probe tape into build/dig/
 make dig-nrz                                   # NRZ in the model: build/dig/nrz-report.md, about 5 minutes
-make dig-show                                  # the demo tape in A1 into build/dig/show/
+make dig-show                                  # the demo tape in A1 into build/dig/show/ (--layout standard: ROM timing)
+make test-romfast                              # the fast ROM stage against LD-BYTES, about 30 s
+make dig-romfast                               # its margins through the player model, build/dig/romfast-sweep.md
 make dig-video                                 # its video, build/dig/digshow.mov (macOS), about a minute
 python3 dig/sweep.py --seeds 3 --json build/dig/sweep.json > build/dig/sweep.md   # about 5 minutes
 python3 dig/digtape.py demo.wav --rate 44100 --basic loader.bas --code loader.bin --dig game.bin

@@ -6,10 +6,13 @@ dig/show.asm; that loads the screen and the 14 KB block with dig.load,
 checks the block's sum, plays the show until a key is pressed (here after
 SHOW_FRAMES frames) and returns to BASIC with 0 OK.
 
-  - the TZX's pulses, as an emulator plays them, on a 48K and a 128K;
+  - the TZX's pulses, as an emulator plays them, on a 48K, a 128K and a +3;
   - the 44.1 and 48 kHz WAVs through the player model (sim/digital.py), at
-    each machine's clock;
+    each machine's clock (the +3 at 44.1 kHz only);
   - SPACE in the pause before the block: "Stopped.", back to BASIC.
+
+The tape is make_show.py's default layout: the ROM blocks at dig/romfast.py's
+F10 timing, with short pilots and pauses.
 
 All of it is simulation.
 
@@ -33,7 +36,7 @@ import harness                                          # noqa: E402
 import make_show                                        # noqa: E402
 import test_example as tx                               # noqa: E402
 
-CLOCKS = {'48k': digital.CLOCK_48, '128k': digital.CLOCK_128}
+CLOCKS = {'48k': digital.CLOCK_48, '128k': digital.CLOCK_128, 'plus3': digital.CLOCK_128}
 
 
 def symbols(path):
@@ -89,8 +92,8 @@ def run(job):
     t0 = cpu.t
     ear = harness.Ear([e + t0 for e in edges], first)
     shown = [0]
-    if stop_early:                                      # half a second before the block's pilot
-        at = t0 + int((blocks[1]['start'] - 0.5) * CLOCKS[machine])
+    if stop_early:                                      # in the pause before the block's pilot
+        at = t0 + int((blocks[0]['end'] + blocks[1]['start']) / 2 * CLOCKS[machine])
         ready = lambda: cpu.t >= at                     # noqa: E731
     else:
         ready = lambda: shown[0] >= tx.SHOW_FRAMES      # noqa: E731
@@ -111,7 +114,7 @@ def run(job):
 
 def main():
     jobs = [(how, m, False) for how in ('tzx', 'wav 44100', 'wav 48000') for m in ('48k', '128k')]
-    jobs.append(('tzx', '48k', True))
+    jobs += [('tzx', 'plus3', False), ('wav 44100', 'plus3', False), ('tzx', '48k', True)]
     with ProcessPoolExecutor() as pool:
         results = list(pool.map(run, jobs))
     failed = 0

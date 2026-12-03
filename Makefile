@@ -9,7 +9,7 @@ export SJASMPLUS ZX0
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes timing test test-quick test-dig test-probe test-digshow dig-sweep dig-probe dig-nrz dig-show dig-video clean
+.PHONY: all lib example tapes timing test test-quick test-dig test-probe test-digshow test-romfast dig-sweep dig-probe dig-nrz dig-show dig-romfast dig-video clean
 
 all: lib example
 
@@ -49,6 +49,7 @@ test-dig:
 	$(PYTHON) tests/test_dig.py
 	$(PYTHON) tests/test_probe.py --quick
 	$(PYTHON) tests/test_nrz.py
+	$(DIG_ENV) $(PYTHON) tests/test_romfast.py
 	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
 
 # The probe tape, with its comparison against the loader on the player model
@@ -79,9 +80,20 @@ dig-show:
 	$(DIG_ENV) $(PYTHON) dig/make_show.py --out build/dig/show
 
 # That tape loaded and played on the Z80 core: TZX pulses and both WAVs
-# through the player model, 48K and 128K (about 20 s; also in test-dig).
+# through the player model, 48K, 128K and +3 (about 20 s; also in test-dig).
 test-digshow:
 	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
+
+# The fast ROM stage (dig/romfast.py): LD-BYTES on the core against each
+# timing (about 30 s; also in test-dig), and its margins swept through the
+# player model into build/dig/romfast-sweep.md (about 10 minutes).
+test-romfast:
+	$(DIG_ENV) $(PYTHON) tests/test_romfast.py
+
+dig-romfast:
+	mkdir -p build/dig
+	$(DIG_ENV) $(PYTHON) dig/romfast.py --sweep --seeds 2 --timings standard,F14,F10,F5 \
+		--json build/dig/romfast-sweep.json > build/dig/romfast-sweep.md
 
 # A video of it on the Z80 core (macOS): build/dig/digshow.mov and .png
 # (a few minutes).

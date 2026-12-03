@@ -2,8 +2,8 @@
 """Write a tape of standard (ROM) blocks and digital max-speed blocks, as a
 WAV (44.1 or 48 kHz, 16 bits, band-limited), TZX or PZX.
 
-    digtape.py OUT.(wav|tzx|pzx) [--profile A3] [--rate 44100] [--clock 48|128|HZ]
-               [--no-precomp] ITEMS...
+    digtape.py OUT.(wav|tzx|pzx) [--profile A3] [--rom-timing F10] [--rate 44100]
+               [--clock 48|128|HZ] [--no-precomp] ITEMS...
 
 Items, in order:
     --tap FILE                every block of a .tap, as ROM blocks
@@ -33,6 +33,7 @@ import digformat                                    # noqa: E402
 import digital                                      # noqa: E402
 import p4format                                     # noqa: E402
 import p4tape                                       # noqa: E402
+import romfast                                      # noqa: E402
 
 CLOCK = digformat.CLOCK
 
@@ -49,7 +50,22 @@ class DigBlock:
 
 
 class Tape(p4tape.Tape):
-    """p4tape.Tape with digital blocks in place of P4 blocks."""
+    """p4tape.Tape with digital blocks in place of P4 blocks, and its ROM
+    blocks at one of dig/romfast.py's timings ('standard' is the ROM's own)."""
+
+    def __init__(self, rom_timing='standard'):
+        super().__init__()
+        self.rom_timing = romfast.timing(rom_timing)
+
+    def rom(self, block_bytes, pause_ms=1000):
+        super().rom(block_bytes, pause_ms)
+        self.items[-1]._pulses = romfast.block_pulses(self.items[-1].payload, self.rom_timing)
+
+    def rom_basic(self, name, text, autostart=None, pause_ms=1000, rem_code=None, header_pause_ms=None):
+        """header_pause_ms: the pause after the header, if not pause_ms."""
+        super().rom_basic(name, text, autostart, pause_ms, rem_code)
+        if header_pause_ms is not None:
+            self.items[-2].pause_ms = header_pause_ms
 
     def dig(self, data, profile=digformat.DEFAULT, pause_ms=1000, pilot=digformat.PILOT):
         it = p4tape._Item('dig', DigBlock(data, profile, pilot), pause_ms)
@@ -80,13 +96,12 @@ class Tape(p4tape.Tape):
         for it in self.items:
             pause = it.pause_ms
             if it.kind == 'rom':
-                # as a turbo block with the ROM's timings, so that emulators
-                # play it in real time and run on into the digital block
-                pilot = 8063 if it.payload[0] < 0x80 else 3223
+                # as a turbo block, so that emulators play it in real time
+                # (and at this timing) and run on into the digital block
+                t = self.rom_timing
                 first = min(pause, 0xffff)
-                out += b'\x11' + struct.pack('<HHHHHHBH', p4format.ROM_PILOT, p4format.ROM_SYNC1,
-                                             p4format.ROM_SYNC2, p4format.ROM_ZERO, p4format.ROM_ONE,
-                                             pilot, 8, first)
+                out += b'\x11' + struct.pack('<HHHHHHBH', t.pilot, t.sync1, t.sync2, t.zero, t.one,
+                                             t.pilot_count(it.payload[0]), 8, first)
                 out += struct.pack('<I', len(it.payload))[:3] + it.payload
                 pause -= first
             elif it.kind == 'dig':
@@ -171,6 +186,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('out')
     ap.add_argument('--profile', default=digformat.DEFAULT, choices=sorted(digformat.PROFILES))
+    ap.add_argument('--rom-timing', default='standard', choices=list(romfast.TIMINGS),
+                    help="the ROM blocks' timing (dig/romfast.py)")
     ap.add_argument('--rate', type=int, default=44100)
     ap.add_argument('--clock', type=_clock, default=CLOCK,
                     help='scale the WAV for this machine clock: 48, 128 or Hz (default 3.5 MHz)')
@@ -184,7 +201,7 @@ def main(argv=None):
     for name in ('tap', 'basic', 'code', 'dig', 'pause'):
         ap.add_argument('--' + name, action=Item, dest=name)
     args = ap.parse_args(argv)
-    tape = Tape()
+    tape = Tape(args.rom_timing)
     for kind, value in items:
         if kind == 'tap':
             tape.rom_tap(value)

@@ -4,7 +4,11 @@ in place of P4: the same BASIC loader with the packed code in its REM line
 (example/remstub.asm), then the same screen and 14 KB block, each an A1
 block, loaded by dig/show.asm.
 
-    python3 dig/make_show.py [--profile A1] [--out build/dig/show] [--no-wav]
+    python3 dig/make_show.py [--profile A1] [--layout fast|standard] [--out build/dig/show] [--no-wav]
+
+The 'fast' layout (the default) writes the ROM blocks at dig/romfast.py's
+F10 timing, with short pilots and pauses; 'standard' is the ROM's own SAVE
+timing with a 1 s pause after every block.
 
 Writes OUT/digshow.tzx, digshow.pzx, digshow-44k.wav, digshow-48k.wav, and
 OUT/digshow.json with what tests/test_show.py and dig/video.py need.
@@ -29,14 +33,34 @@ ZX0 = os.environ.get('ZX0', str(TOOLS / 'z88dk' / 'bin' / 'z88dk-zx0'))
 PAUSE_MS = 1000                     # after every block, as the ROM tape has it
 
 
+class Layout:
+    """The ROM blocks' timing (dig/romfast.py) and the pauses: after the
+    header, after the BASIC block (while the program unpacks and starts),
+    between the screen and the block, and after the block."""
+
+    def __init__(self, rom='standard', header=PAUSE_MS, basic=PAUSE_MS, between=PAUSE_MS, end=PAUSE_MS):
+        self.rom, self.header, self.basic, self.between, self.end = rom, header, basic, between, end
+
+
+LAYOUTS = {
+    'standard': Layout(),
+    # the ROM blocks at romfast's F10, with their 1.6 s pilots and no pause
+    # after the header; the A1 blocks follow as soon as the program and the
+    # loader can take them (tests/test_digshow.py measures the slack).
+    'fast': Layout('F10', header=0, basic=300, between=100, end=100),
+}
+DEFAULT_LAYOUT = 'fast'
+
+
 def asm(*args):
     r = subprocess.run([SJASMPLUS, '--nologo', '--msg=war', *map(str, args)], capture_output=True, text=True)
     if r.returncode or r.stdout.strip() or r.stderr.strip():
         raise RuntimeError(r.stdout + r.stderr)
 
 
-def build(out, profile='A1'):
+def build(out, profile='A1', layout=DEFAULT_LAYOUT):
     """Assemble, pack and lay out the tape; returns a digtape.Tape."""
+    lay = LAYOUTS[layout] if isinstance(layout, str) else layout
     out.mkdir(parents=True, exist_ok=True)
     scr = figure.backdrop()
     data, at_lower, at_upper = make_example.block()
@@ -53,13 +77,15 @@ def build(out, profile='A1'):
                    stdout=subprocess.DEVNULL)
     asm(f'-I{out}', f'-DDEMO_LEN={len(code)}', f'--raw={out / "remstub.bin"}', ROOT / 'example' / 'remstub.asm')
     stub = (out / 'remstub.bin').read_bytes()
-    tape = digtape.Tape()
-    tape.rom_basic('digshow', make_example.BASIC, autostart=2, pause_ms=PAUSE_MS, rem_code={1: stub})
-    tape.dig(scr, profile, PAUSE_MS)
-    tape.dig(data, profile, PAUSE_MS)
+    tape = digtape.Tape(lay.rom)
+    tape.rom_basic('digshow', make_example.BASIC, autostart=2, pause_ms=lay.basic, rem_code={1: stub},
+                   header_pause_ms=lay.header)
+    tape.dig(scr, profile, lay.between)
+    tape.dig(data, profile, lay.end)
     (out / 'digshow.json').write_text(json.dumps({
         'symbols': 'show.sym', 'screen': 'screen.scr', 'data': 'data.bin', 'profile': profile,
-        'code': len(code), 'packed': len(stub), 'pause_ms': PAUSE_MS, 'blocks': tape.map()}, indent=1) + '\n')
+        'code': len(code), 'packed': len(stub), 'rom_timing': lay.rom,
+        'pauses_ms': [lay.header, lay.basic, lay.between, lay.end], 'blocks': tape.map()}, indent=1) + '\n')
     return tape
 
 
@@ -78,11 +104,13 @@ def tape_pulses(tape):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument('--profile', default='A1')
+    p.add_argument('--layout', default=DEFAULT_LAYOUT, choices=list(LAYOUTS),
+                   help="the ROM blocks' timing and the pauses (default %(default)s)")
     p.add_argument('--out', default=str(ROOT / 'build' / 'dig' / 'show'))
     p.add_argument('--no-wav', action='store_true', help='TZX and PZX only')
     a = p.parse_args()
     out = Path(a.out)
-    tape = build(out, a.profile)
+    tape = build(out, a.profile, a.layout)
     tape.write_tzx(out / 'digshow.tzx')
     tape.write_pzx(out / 'digshow.pzx')
     if not a.no_wav:

@@ -11,6 +11,7 @@ Everything here has run only in simulation.
 | `gen_loader.py` | writes the Z80 loader for a profile |
 | `digload.asm` | the loader for the default profile, as `gen_loader.py` writes it (do not edit) |
 | `digtape.py` | the tape writer: ROM blocks and digital blocks as WAV (band-limited), TZX or PZX |
+| `romfast.py` | the fast ROM stage: ROM blocks timed close to what LD-BYTES takes, and their margins (below) |
 | `digrun.py` | assembles the loader and runs it on the Z80 core (`sim/z80.py`) |
 | `eye.py` | the margin at every decision of a load, from the core's own sample times |
 | `sweep.py` | the margin swept over the player model's parameters |
@@ -84,14 +85,25 @@ It is the same BASIC loader as main's, with `show.asm` (the A1 loader, the show 
 bytes) packed with ZX0 into the line 1 REM: 1,592 bytes at ROM speed. `show.asm` loads the screen straight
 into the display, then the block at `$C000`, checks the block's sum and plays the show (the figure and
 its tune) until a key. A block that fails to load prints "rewind" and is loaded again from its next
-pilot; SPACE while it waits for a pilot stops it. The tape is 25.4 s long, against
-71.8 s for main's P4 tape: 18.5 s for the ROM stage, then 4.8 s for 21,104 bytes in A1, with a
-1 s pause after each block.
+pilot; SPACE while it waits for a pilot stops it.
+
+The ROM blocks are written at `romfast.py`'s F10 timing, and the pauses are cut to what the program
+needs (`--layout fast`, the default; `--layout standard` writes the ROM's own timing with a 1 s pause
+after each block). The block is in 16.5 s after the tape starts, against 24.4 s with standard ROM
+blocks, and the tape is 16.6 s long, against 25.4 s and 71.8 s for main's P4 tape: 11.3 s for the ROM
+stage, then 4.8 s for 21,104 bytes in A1.
+
+| | standard | fast |
+|---|---|---|
+| header: pilot, pause | 5.0 s, 1 s | 2.0 s, none |
+| BASIC block (1,650 bytes): pilot, bits | 2.0 s, 9.4 s | 1.6 s, 7.6 s |
+| pause before the screen, between the blocks, after | 1 s, 1 s, 1 s | 0.3 s, 0.1 s, 0.1 s |
+| the block in / whole tape | 24.4 s / 25.4 s | 16.5 s / 16.6 s |
 
 `make test-digshow` (also in `make test-dig`, about 20 s) boots the 48K ROM on the Z80 core, types
-`LOAD ""` and plays the whole tape: the TZX's pulses and both WAVs through the player model, on a 48K and
-a 128K. Each must return to BASIC with 0 OK after the show, with the screen and the block right and no
-reload. SPACE in the pause before the block must stop it.
+`LOAD ""` and plays the whole tape: the TZX's pulses and both WAVs through the player model, on a 48K, a
+128K and a +3 (44.1 kHz only). Each must return to BASIC with 0 OK after the show, with the screen and
+the block right and no reload. SPACE in the pause before the block must stop it.
 
 `make dig-video` films the TZX's pulses on the core's 48K: power-on, `LOAD ""` typed, the ROM stage, the
 two A1 blocks, 30 s of the show, then SPACE. The output is `build/dig/digshow.mov` (H.264 1080p50, 48 kHz
