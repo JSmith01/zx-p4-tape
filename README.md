@@ -56,34 +56,50 @@ Other ways to load faster or more reliably were tried against the same simulated
 branch with a write-up in `docs/experiments/` there. The ROM loader is the baseline, and P4 as it is on `main`
 the reference.
 
-The deck columns count right loads of a 2 KB block out of 24, with `(n)` after a second pass. ROM and P4
-are the Z80 loaders with P4's 8+1 parity. "Model" rows are the Python model loader, which matches the Z80
-P4 loader row for row. "Z80 demo" rows are minimal one-pass loaders with no chunks, parity or repair, so
-one dropout loses the block: compare them with each other, not with P4. The demo tape is the BASIC loader,
-the screen and the 14 KB show block, whole.
+**Speed and memory.** Speed is in kbps: the line rate, the bits a second of the code itself, then the
+rate over a whole 16 KB block of random data, pilots and parity included, as each format's tape writer
+lays it out. The model rows have P4's chunks and 8+1 parity; the Z80 demos are one block without
+parity, and FM and MFM give their Z80 demos' figures. The demo tape is the BASIC loader, the screen
+and the 14 KB show block, whole. The loader is its code in bytes, without the saver, as `p4build.py`
+and sjasmplus give it (packed: with ZX0, as a program that compresses its code stores it). Work RAM is
+what the loader needs besides its code and the stack; it is never stored. The Z80 demos keep two
+256-byte class tables there, and their aligned jump page costs up to 255 bytes of padding unless the
+code is laid out around it. Reed-Solomon's figures are estimates for a loader not written.
 
-The 16 KB block is random data, pilots and parity included, as each format's tape writer lays it out:
-the model rows with P4's chunks and 8+1 parity, the Z80 demos as one block without parity. FM and MFM
-give their Z80 demos' figures. Speed is in kbps: the line rate, the bits a second of the code itself,
-then the rate over that 16 KB block. The loader is its code in bytes, without the saver, as
-`p4build.py` and sjasmplus give it (packed: with ZX0, as a program that compresses its code stores
-it). Work RAM is what the loader needs besides its code and the stack; it is never stored. The Z80
-demos keep two 256-byte class tables there, and their aligned jump page costs up to 255 bytes of
-padding unless the code is laid out around it. Reed-Solomon's figures are estimates for a loader not
-written.
+| approach | branch | kbps: line / 16 KB | demo tape | loader, bytes | work RAM, bytes |
+|---|---|---|---|---|---|
+| **ROM loader** (baseline) | - | 1.37 / 1.34 | 118.0 s | 198, in ROM | none, the stack only |
+| **P4 570** | `main` | 3.51 / 2.68 | 71.8 s | 1,153 (894 packed) | 1,280, and 256 a parity group |
+| **P4 + CRC-aided repair and a sync flywheel** | `experiment/p4-repair-sync` | 3.51 / 2.68 | 71.8 s | 2,511 (1,884 packed) | 4,224, and 256 a parity group |
+| **Reed-Solomon in each chunk** (t = 4, model) | `experiment/reed-solomon` | 3.51 / 2.54 | - | about 2,400: P4 and the decoder (974) and its use (estimate) | P4's, and 753 for the decoder (512 of tables, 241 page) and a few hundred of slots (estimate) |
+| **4B5B NRZI**, c = 570 (model) | `experiment/nrz-4b5b` | 4.91 / 3.56 | - | not built | - |
+| ... + J K markers every 4 bytes, placed by time, + repair (model) | `experiment/nrz-4b5b` | 3.93 / 2.95 | - | not built | - |
+| ... Z80 demo, c = 1000 | `experiment/nrz-4b5b` | 2.80 / 2.73 | 82.8 s | 832, and alignment to a page | 512 |
+| **FM**, window 570 T (Z80 demo) | `experiment/fm-manchester` | 3.07 / 3.02 | 77 s | 783, and alignment to a page | 512 |
+| **MFM**, window 285 T, shortest pulse 570 T (Z80 demo) | `experiment/fm-manchester` | 6.14 / 6.05 | 49 s | 889, and alignment to a page | 512 |
+| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | 27.8 / 26.6 | 25.4 s | 2,652 (744 packed, unpacker included) | none, the stack only |
 
-| approach | branch | 16 KB block | demo tape | kbps: line / 16 KB | loader, bytes | work RAM, bytes | worn deck | bad deck | pros | cons | outcome |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| **ROM loader** (baseline) | - | 98.0 s | 118.0 s | 1.37 / 1.34 | 198, in ROM | none, the stack only | 22/24 | 5/24 (11) | In every Spectrum, nothing to load first. 748 to 830 T of timing margin: loads at 20 us of jitter, where P4 fails. | 1,365 baud. One dropout fails the block, and a retry starts over. Fails at ±30% motor speed. One-byte check. | The baseline. |
-| **P4 570** | `main` | 48.9 s | 71.8 s | 3.51 / 2.68 | 1,153 (894 packed) | 1,280, and 256 a parity group | 24/24 | 21/24 (24) | 2x the ROM with the treble demand of a 1.5x turbo. Calibrates on every chunk, so speed ±30% and (tracked) 8% wow load. Parity and resume keep every good chunk. | A 1.2 KB loader. Jitter is its weak spot: 15 us loads 1/6 (tracked), 20 us 0/6. 285 T margin, a third of the ROM's. | The format. |
-| **P4 + CRC-aided repair and a sync flywheel** | `experiment/p4-repair-sync` | 48.9 s | 71.8 s | 3.51 / 2.68 | 2,511 (1,884 packed) | 4,224, and 256 a parity group | 24/24 | 22/24 (24) | No format change. Jitter 15 us: 6/6 instead of 1/6. The flywheel resyncs after a false sync in the pilot. | +1,243 bytes of code, +2,944 of work area. A wrong repair can pass the CRC, about once in 1,000 failed searches, so it is guarded. No help from 17.5 us of jitter on, little on the bad deck. | Merged: the `P4_REPAIR` option. [p4-repair-sync.md](docs/experiments/p4-repair-sync.md) |
-| **Reed-Solomon in each chunk** (t = 4, model) | `experiment/reed-solomon` | 51.6 s (+5%) | - | 3.51 / 2.54 | about 2,400: P4 and the decoder (974) and its use (estimate) | P4's, and 753 for the decoder (512 of tables, 241 page) and a few hundred of slots (estimate) | 24/24 | 20/24 (24) | Mends every chunk damaged only by misread symbols. Jitter 17.5 us: 6/6 (t = 8: 20 us 6/6). The Z80 decoder works: 974 bytes, 24 to 46 ms a damaged chunk with tables. Nothing in the timed part. | A format change. Does not help the bad deck, where most losses are slips and missing frames: 8+1 parity stays. Decoding waits for the end of the block. | Shelved until real decks show whether jitter matters. Decoder built, not in the loader. |
-| **4B5B NRZI**, c = 570 (model) | `experiment/nrz-4b5b` | 36.8 s (-25%) | - | 4.91 / 3.56 | not built | - | 23/24 (24) | 3/24 (16) | 25% less tape at P4's treble demand. Wider cells (c = 798) beat P4 on jitter: 15 us 6/6. | Read one interval at a time, so comparator offset and droop in long runs (AC coupling) eat the margin: offset 0.9 fails every variant. 8b/10b does better on the bad deck, 9/24 (20). | Not adopted. |
-| ... + J K markers every 4 bytes, placed by time, + repair (model) | `experiment/nrz-4b5b` | 44.4 s (-9%) | - | 3.93 / 2.95 | not built | - | 24/24 | 16/24 (23) | Within a few points of P4 on the bad deck on 9% less tape. Jitter 15 us 6/6. | A much more complex loader (markers, suspect groups, up to 64 CRC checks a chunk), not written for the Z80. Offset 0.9 still fails. | Not adopted. |
-| ... Z80 demo, c = 1000 | `experiment/nrz-4b5b` | 48.0 s | 82.8 s | 2.80 / 2.73 | 832, and alignment to a page | 512 | 15/24 (24/24 without dropouts) | 0/24 | The simplest loader is easy on the Z80: fixed-time paths and a class table. | Loses a block to any dropout. Fails the bad deck with or without dropouts. Slower than P4 on the demo. | Demo and [video](videos/). |
-| **FM**, window 570 T (model / Z80 demo) | `experiment/fm-manchester` | 43.4 s | 77 s | 3.07 / 3.02 | 783 (Z80 demo), and alignment to a page | 512 | 24/24 / 22/24 | 13/24 (22) / 10/24 (24/24 without dropouts) | DC-free and self-clocking, with P4's treble demand. The pilot measures the level offset well enough. Simple Z80 code. Manchester behaves the same. | Three decisions for each of P4's at the same margin, so it loses to noise: 15% of chunks lost on the bad deck against P4's 8%, and 0/6 at 15 us of jitter. With P4's chunks and parity it is slower than P4: 55.2 s for 16 KB. At P4's rate (window 499) it fails on treble. | Not adopted. Demo and [video](videos/). |
-| **MFM**, window 285 T, shortest pulse 570 T (model / Z80 demo) | `experiment/fm-manchester` | 21.7 s | 49 s | 6.14 / 6.05 | 889 (Z80 demo), and alignment to a page | 512 | 24/24 / 18/24 | 0/24 / 0/24 | The fastest cassette option tried: 1.7x P4's raw rate at the same treble demand. Fine on a good deck. | 142 T margin: fails jitter of 10 us. Not DC-free, and its 4-window runs sag: offset 0.9 and the bad deck fail even with decision feedback. Wider windows at P4's rate do not save it. | Not adopted. Demo and [video](videos/). |
-| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | 4.9 s | 25.4 s | 27.8 / 26.6 | 2,652 (744 packed, unpacker included) | none, the stack only | - | - | 27.8 kbps, about 20x the ROM: 32 KB in 9.6 s. One tape for both sample rates. A probe tape measures the real machine and player and picks a profile. | Only for a digital source, not a cassette: no chunks, parity or repair. A 2.6 KB loader. The EAR input's AC coupling is a guess, and it decides how fast is safe: the faster profiles fail at a few tens of hertz. | A separate loader for digital sources. Demo, probe tape and [video](videos/). |
+**Reliability.** The deck columns count right loads of a 2 KB block out of 24, with `(n)` after a
+second pass. ROM and P4 are the Z80 loaders with P4's 8+1 parity. "Model" rows are the Python model
+loader, which matches the Z80 P4 loader row for row. "Z80 demo" rows are minimal one-pass loaders with
+no chunks, parity or repair, so one dropout loses the block: compare them with each other, not with P4.
+*Single faults* puts the format through seven faults, each alone on a good deck, 6 blocks each: motor
+speed ±30%, wow 8%, edge jitter of 15 and 20 us rms, a treble cut at 1.5 kHz, a comparator offset of
+0.9 and 10 dropouts a second. ✓ means every block loads, after a second pass if it needs one, and
+the score counts those out of the faults run. Where not all load, the count follows, with `(n)` after a second pass.
+
+| approach | 16 KB block | worn deck | bad deck | single faults | pros | cons |
+|---|---|---|---|---|---|---|
+| **ROM loader** (baseline) | 98.0 s | 22/24 | 5/24 (11) | **5/7**: speed ✗ 0/6, wow ✓, jitter 15 us ✓, jitter 20 us ✓, treble ✓, offset ✓, dropouts ✗ 3/6 (4) | In every Spectrum, nothing to load first. 748 to 830 T of timing margin: loads at 20 us of jitter, where P4 fails. | 1,365 baud. One dropout fails the block, and a retry starts over. Fails at ±30% motor speed. One-byte check. |
+| **P4 570** | 48.9 s | 24/24 | 21/24 (24) | **5/7**: speed ✓, wow ✓ (tracked), jitter 15 us ✗ 1/6 (2), jitter 20 us ✗ 0/6, treble ✓, offset ✓, dropouts ✓ 5/6 (6) | 2x the ROM with the treble demand of a 1.5x turbo. Calibrates on every chunk, so speed ±30% and (tracked) 8% wow load. Parity and resume keep every good chunk. | A 1.2 KB loader. Jitter is its weak spot: 15 us loads 1/6 (tracked), 20 us 0/6. 285 T margin, a third of the ROM's. |
+| **P4 + CRC-aided repair and a sync flywheel** | 48.9 s | 24/24 | 22/24 (24) | **6/7**: as P4, and jitter 15 us ✓; jitter 20 us ✗ 0/6 | No format change. Jitter 15 us: 6/6 instead of 1/6. The flywheel resyncs after a false sync in the pilot. | +1,243 bytes of code, +2,944 of work area. A wrong repair can pass the CRC, about once in 1,000 failed searches, so it is guarded. No help from 17.5 us of jitter on, little on the bad deck. |
+| **Reed-Solomon in each chunk** (t = 4, model) | 51.6 s (+5%) | 24/24 | 20/24 (24) | **4/4** of the seven it ran: jitter 15 us ✓ (17.5 us too), jitter 20 us ✓ 0/6 (6), treble ✓, dropouts ✓ 6/6. Speed, wow and offset were not run: the reader is P4's | Mends every chunk damaged only by misread symbols. Jitter 17.5 us: 6/6 (t = 8: 20 us 6/6). The Z80 decoder works: 974 bytes, 24 to 46 ms a damaged chunk with tables. Nothing in the timed part. | A format change. Does not help the bad deck, where most losses are slips and missing frames: 8+1 parity stays. Decoding waits for the end of the block. |
+| **4B5B NRZI**, c = 570 (model) | 36.8 s (-25%) | 23/24 (24) | 3/24 (16) | **3/7**: speed ✓, wow ✓, jitter 15 us ✗ 0/6 (3), jitter 20 us ✗ 0/6, treble ✗ 0/6, offset ✗ 0/6, dropouts ✓ 4/6 (6) | 25% less tape at P4's treble demand. Wider cells (c = 798) beat P4 on jitter: 15 us 6/6. | Read one interval at a time, so comparator offset and droop in long runs (AC coupling) eat the margin: offset 0.9 fails every variant. 8b/10b does better on the bad deck, 9/24 (20). |
+| ... + J K markers every 4 bytes, placed by time, + repair (model) | 44.4 s (-9%) | 24/24 | 16/24 (23) | **5/7**: speed ✓, wow ✓, jitter 15 us ✓, jitter 20 us ✗ 1/6 (3), treble ✓, offset ✗ 0/6, dropouts ✓ 4/6 (6) | Within a few points of P4 on the bad deck on 9% less tape. Jitter 15 us 6/6. | A much more complex loader (markers, suspect groups, up to 64 CRC checks a chunk), not written for the Z80. Offset 0.9 still fails. |
+| ... Z80 demo, c = 1000 | 48.0 s | 15/24 (24/24 without dropouts) | 0/24 | not swept. Any dropout loses the block; the bad deck fails without dropouts too | The simplest loader is easy on the Z80: fixed-time paths and a class table. | Loses a block to any dropout. Fails the bad deck with or without dropouts. Slower than P4 on the demo. |
+| **FM**, window 570 T (model / Z80 demo) | 43.4 s | 24/24 / 22/24 | 13/24 (22) / 10/24 (24/24 without dropouts) | model **5/7**: speed ✓, wow ✓, jitter 15 us ✗ 0/6, jitter 20 us ✗ 0/6, treble ✓, offset ✓, dropouts ✓ 5/6 (6). The Z80 demo was not swept | DC-free and self-clocking, with P4's treble demand. The pilot measures the level offset well enough. Simple Z80 code. Manchester behaves the same. | Three decisions for each of P4's at the same margin, so it loses to noise: 15% of chunks lost on the bad deck against P4's 8%, and 0/6 at 15 us of jitter. With P4's chunks and parity it is slower than P4: 55.2 s for 16 KB. At P4's rate (window 499) it fails on treble. |
+| **MFM**, window 285 T, shortest pulse 570 T (model / Z80 demo) | 21.7 s | 24/24 / 18/24 | 0/24 / 0/24 | model **3/7**: speed ✓, wow ✓, jitter 15 us ✗ 0/6 (10 us too), jitter 20 us ✗ 0/6, treble ✗ 0/6, offset ✗ 0/6, dropouts ✓ 5/6 (6). The Z80 demo was not swept | The fastest cassette option tried: 1.7x P4's raw rate at the same treble demand. Fine on a good deck. | 142 T margin: fails jitter of 10 us. Not DC-free, and its 4-window runs sag: offset 0.9 and the bad deck fail even with decision feedback. Wider windows at P4's rate do not save it. |
+| **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | 4.9 s | - | - | not a cassette format, so not swept. In the player model it keeps 5 T or more of margin up to an offset of 0.3 and 100 Hz of EAR coupling, and fails at 0.5 or 400 Hz. No redundancy: any glitch loses the block | 27.8 kbps, about 20x the ROM: 32 KB in 9.6 s. One tape for both sample rates. A probe tape measures the real machine and player and picks a profile. | Only for a digital source, not a cassette: no chunks, parity or repair. A 2.6 KB loader. The EAR input's AC coupling is a guess, and it decides how fast is safe: the faster profiles fail at a few tens of hertz. |
 
 What came out of them:
 
