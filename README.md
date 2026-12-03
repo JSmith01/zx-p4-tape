@@ -78,7 +78,7 @@ code is laid out around it. Reed-Solomon's figures are estimates for a loader no
 | **FM**, window 570 T (Z80 demo) | `experiment/fm-manchester` | 3.07 / 3.02 | 74.5 s, [video](https://youtu.be/fP78RxtB6g4), [TZX](tapes/fm-h570.tzx), [PZX](tapes/fm-h570.pzx) | 783, and alignment to a page | 512 |
 | **MFM**, window 285 T, shortest pulse 570 T (Z80 demo) | `experiment/fm-manchester` | 6.14 / 6.05 | 45.0 s, [video](https://youtu.be/roYs1J7nXws), [TZX](tapes/mfm-285.tzx), [PZX](tapes/mfm-285.pzx) | 889, and alignment to a page | 512 |
 | **Digital A1** (CD or lossless player, 44.1 or 48 kHz) | `experiment/digital-max-speed` | 27.8 / 26.6 | 21.3 s, [video](https://youtu.be/SLTfh1InJJY), [TZX](tapes/digital-a1.tzx), [PZX](tapes/digital-a1.pzx) | 828 (584 packed, unpacker included) | none, the stack only |
-| ... + a shortened ROM stage: the BASIC loader's ROM blocks at a faster timing the ROM still loads, with short pilots and pauses | `experiment/digital-rom-turbo` | 27.8 / 26.6 | 12.6 s | 828 (584 packed, unpacker included) | none, the stack only |
+| ... + a shortened ROM stage: the BASIC loader's ROM blocks at a faster timing the ROM still loads, with short pilots and pauses | `experiment/digital-rom-turbo` | 27.8 / 26.6 | 12.6 s, [TZX](tapes/digital-a1-rom-turbo.tzx), [PZX](tapes/digital-a1-rom-turbo.pzx) | 828 (584 packed, unpacker included) | none, the stack only |
 
 **Reliability.** The deck columns count right loads of a 2 KB block out of 24, with `(n)` after a
 second pass. ROM and P4 are the Z80 loaders with P4's 8+1 parity. "Model" rows are the Python model
@@ -137,7 +137,9 @@ and A1 demos also stop on a failed load with the ROM's report R Tape loading err
 instead of asking for a rewind; P4 and the ROM format still ask. A1 is meant for a CD or a lossless
 player, as a WAV that its branch builds (`make dig-show`); its TZX and PZX show it in an emulator. They
 and its video are also of the A1 loader as first built (2,652 bytes, 744 packed). It now shares its
-samples in two tails and is 828 bytes, 584 packed; it reads every half as before.
+samples in two tails and is 828 bytes, 584 packed; it reads every half as before. A1 with the shortened
+ROM stage has tapes but no film: [TZX](tapes/digital-a1-rom-turbo.tzx),
+[PZX](tapes/digital-a1-rom-turbo.pzx), built from its branch as it is now.
 
 | format | tape | video | tape files |
 |---|---|---|---|
