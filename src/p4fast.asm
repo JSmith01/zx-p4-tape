@@ -21,6 +21,9 @@ fast_start:
 find_sync:
     in a,($fe)
     and $40
+    IF @P4_LOAD_BORDER
+    or 2                        ; the border red, MIC clear
+    ENDIF
     ld e,a                      ; E: the level now, as bit 6
 .restart:
     ld hl,(RESTARTS)            ; pilot restarts, a budget kept by the caller
@@ -42,9 +45,7 @@ find_sync:
     xor e
     add a,a
     jp p,.s1
-    ld a,e
-    xor $40
-    ld e,a
+    P4_EDGE
     ld a,b
     cp HMIN_B
     jr c,.restart
@@ -66,9 +67,7 @@ find_sync:
     xor e
     add a,a
     jp p,.s2
-    ld a,e
-    xor $40
-    ld e,a
+    P4_EDGE
     ld a,b
     cp HMIN_B
     jr c,.restart
@@ -213,9 +212,7 @@ find_sync:
     xor e
     add a,a
     jp p,.s3
-    ld a,e
-    xor $40
-    ld e,a
+    P4_EDGE
     ld a,b
 .seek_min:
     cp HMIN_B
@@ -234,13 +231,12 @@ find_sync:
     xor e
     add a,a
     jp p,.s4
-    ld a,e
-    xor $40
-    ld e,a
+    P4_EDGE
     ld a,b
 .short_min:
     cp HMIN_B
     jp nc,.seek
+    P4_DATA_COLOURS
     ld c,1
     ld a,DLYF
 .d4:
@@ -264,9 +260,7 @@ read_bit_h1:
     xor e
     add a,a
     jp p,.h1
-    ld a,e
-    xor $40
-    ld e,a
+    P4_EDGE
     IF @P4_TRACK
     exx
     ex af,af'                   ; 2*B of the last symbol
@@ -306,9 +300,7 @@ fly_ret:
     xor e
     add a,a
     jp p,.h2
-    ld a,e
-    xor $40
-    ld e,a
+    P4_EDGE
 decide:
     ld a,b                      ; high bit: at or past the middle threshold
 t2:
@@ -389,6 +381,11 @@ flywheel:
     ex af,af'
     ld ix,SYMS
     exx
+    IF @P4_LOAD_BORDER
+    ld a,e                      ; back to the pilot's colours
+    xor 3
+    ld e,a
+    ENDIF
     ld hl,STAGE
     jp find_sync.seek
 .damaged:

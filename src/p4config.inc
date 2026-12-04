@@ -15,6 +15,7 @@
 ;   P4_REPAIR_TRIES  repair: CRC checks spent on one chunk at most      (64)
 ;   P4_HOOK          address of a routine called between chunks    (none)
 ;   P4_FAST_ANYWHERE 1: allow p4fast.asm outside $8000-$BFFF           (0)
+;   P4_LOAD_BORDER   1: ROM-like border stripes while loading            (0)
 ;
 ; See docs/integration.md.
 
@@ -50,6 +51,9 @@ P4_REPAIR_SLOTS equ 16
     ENDIF
     IF !EXIST P4_REPAIR_TRIES
 P4_REPAIR_TRIES equ 64
+    ENDIF
+    IF !EXIST P4_LOAD_BORDER
+P4_LOAD_BORDER equ 0
     ENDIF
 
     ASSERT EXIST P4_WORK                ; define P4_WORK: a 256-aligned work area
@@ -123,6 +127,30 @@ R3      equ @P4T_R3
 SIL_LIMIT  equ @P4T_SIL_LIMIT   ; timeouts in a row that mean the tape stopped
 RESTART_HI equ @P4T_RESTART_HI  ; pilot restarts (x256) that mean noise only
     ENDMODULE
+
+; An edge: flip the level in E (bit 6). With P4_LOAD_BORDER, E's bits 0-2
+; are the border colour, flipped with it and sent to port $FE, MIC clear:
+; red and cyan in the pilot, blue and yellow in the data, as the ROM's.
+    MACRO P4_EDGE
+    ld a,e
+    IF @P4_LOAD_BORDER
+    xor $47
+    ld e,a
+    out ($fe),a
+    ELSE
+    xor $40
+    ld e,a
+    ENDIF
+    ENDM
+
+; With P4_LOAD_BORDER: from the pilot's colours to the data's.
+    MACRO P4_DATA_COLOURS
+    IF @P4_LOAD_BORDER
+    ld a,e
+    xor 3
+    ld e,a
+    ENDIF
+    ENDM
 
 ; A = (HL + rounding) / 128 + base, written into the cp at target.
     MACRO P4_THRESHOLD rounding, base, target

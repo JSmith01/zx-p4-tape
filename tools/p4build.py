@@ -37,7 +37,8 @@ def number(text):
 def config_lines(a):
     lines = [f'P4_WORK equ {a.work}', f'P4_PROFILE equ {a.profile}', f'P4_TRACK equ {int(a.track)}',
              f'P4_PARITY equ {int(a.parity)}', f'P4_GUIDED equ {int(a.guided)}',
-             f'P4_REPEAT_LIMIT equ {a.repeat_limit}', f'P4_REPAIR equ {int(a.repair)}']
+             f'P4_REPEAT_LIMIT equ {a.repeat_limit}', f'P4_REPAIR equ {int(a.repair)}',
+             f'P4_LOAD_BORDER equ {int(a.load_border)}']
     if a.parity:
         if a.parbuf is None:
             sys.exit('--parbuf is needed with parity (or pass --no-parity)')
@@ -85,6 +86,7 @@ def main():
     p.add_argument('--save', action='store_true', help='also include the saver, p4.save')
     p.add_argument('--save-parity', type=number, help='the saver\'s 256-byte parity buffer (default --parbuf)')
     p.add_argument('--border', action='store_true', help='the saver draws ROM-like border stripes')
+    p.add_argument('--load-border', action='store_true', help='the loader draws ROM-like border stripes')
     p.add_argument('--sjasmplus', default=os.environ.get('SJASMPLUS', str(DEFAULT_SJASMPLUS)))
     a = p.parse_args()
     if Path(a.sjasmplus).exists():

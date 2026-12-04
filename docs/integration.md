@@ -58,6 +58,7 @@ To keep `p4fast.asm` in a fixed spot while the rest of the program moves, assemb
 | `P4_REPAIR_TRIES` | 64 | Repair: CRC checks it may spend on one chunk, 1–255. Fewer tries mean a smaller chance of a wrong repair. |
 | `P4_HOOK` | none | Address of a routine called between chunks (see below). |
 | `P4_FAST_ANYWHERE` | 0 | 1 lets `p4fast.asm` sit outside $8000–$BFFF. |
+| `P4_LOAD_BORDER` | 0 | 1: ROM-like border stripes while loading, red and cyan in the pilots, blue and yellow in the data, with MIC clear. The border keeps its last stripe after the call: set it again if it matters. Costs 18 bytes in `p4fast.asm` (22 with `P4_REPAIR`) and no timing margin (see [docs/format.md](format.md#21-sampling)). |
 
 The saver, `p4save.asm`, reads `P4_PROFILE` and three options of its own:
 
@@ -87,7 +88,8 @@ work area is RAM the loader uses while it runs; it is never stored.
 | on | on | on | on | 556 | 2,582 | 2,331 | 4,992 |
 | on | off | on | on | 556 | 2,358 | 2,173 | 4,992 |
 
-On top of that come the parity buffers, 256 bytes per group in the largest block loaded. The saver, `p4save.asm`, is 606 bytes with parity support and 523 without. It also needs its own 256-byte buffer when it saves with parity.
+`P4_LOAD_BORDER` adds 18 bytes to `p4fast.asm` (22 with repair) and nothing to `p4load.asm`; the
+first row packs to 902 bytes with it. On top of that come the parity buffers, 256 bytes per group in the largest block loaded. The saver, `p4save.asm`, is 606 bytes with parity support and 523 without. It also needs its own 256-byte buffer when it saves with parity.
 
 ## The calls
 
@@ -154,7 +156,7 @@ On top of that come the parity buffers, 256 bytes per group in the largest block
 - **Return with carry clear to carry on, or carry set to stop.** Stopping makes the call return status 3. Checking SPACE on event 2 gives a BREAK key.
 - **Registers:** the hook may change any register. The loader keeps IX and IY itself.
 - **Paging:** the hook must not page out the loader, the work area, the parity buffers or the destination.
-- **The border:** the hook may write to port $FE (border colour), but should keep bit 3 (MIC) clear.
+- **The border:** the hook may write to port $FE (border colour), but should keep bit 3 (MIC) clear. With `P4_LOAD_BORDER` the next edge of the tape replaces its colour.
 
 ## Repair
 
@@ -291,7 +293,7 @@ python3 tools/p4build.py --org 0x8000 --load-org 0x6000 --work 0xb000 \
     --no-parity --guided --hook 0x7000 --save -o build/p4
 ```
 
-The flags match the EQUs: `--profile`, `--no-track`, `--no-parity`, `--guided`, `--repeat-limit`, `--repair`, `--hook`, `--groups`, `--save`, `--save-parity`, `--border`. (`--repair` keeps the default 16 slots and 64 tries.) Load the binaries at their addresses and call `P4_LOAD` with the registers above.
+The flags match the EQUs: `--profile`, `--no-track`, `--no-parity`, `--guided`, `--repeat-limit`, `--repair`, `--hook`, `--groups`, `--save`, `--save-parity`, `--border` (the saver's `P4_SAVE_BORDER`), `--load-border`. (`--repair` keeps the default 16 slots and 64 tries.) Load the binaries at their addresses and call `P4_LOAD` with the registers above.
 
 From z88dk C, wrap the call in a small assembly routine that sets IX, DE, A and C. z88dk's own frame pointer use of IX is safe, because the loader keeps IX.
 

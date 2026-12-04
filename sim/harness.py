@@ -35,6 +35,7 @@ class Options:
     abort_after: int = 0    # the hook stops the load after this many chunk events
     hook_delay: int = 0     # extra T-states the hook spends on every chunk event (x 26)
     repair: int = 0         # P4_REPAIR: mend bad chunks from their least certain symbols
+    border: int = 0         # P4_LOAD_BORDER: ROM-like border stripes
 
 
 _built = {}
@@ -44,7 +45,8 @@ def build(opt=Options()):
     if opt in _built:
         return _built[opt]
     lines = [f'P4_WORK equ ${WORK:04x}', f'P4_PROFILE equ {opt.profile}', f'P4_TRACK equ {opt.track}',
-             f'P4_PARITY equ {opt.parity}', f'P4_GUIDED equ {opt.guided}', f'P4_REPAIR equ {opt.repair}']
+             f'P4_PARITY equ {opt.parity}', f'P4_GUIDED equ {opt.guided}', f'P4_REPAIR equ {opt.repair}',
+             f'P4_LOAD_BORDER equ {opt.border}']
     if opt.parity:
         lines.append(f'P4_PARBUF equ ${PARBUF:04x}')
     if opt.hook:
@@ -218,10 +220,11 @@ class Run:
         return self.cpu.mem[self.sym['p4.' + name]]
 
 
-def make_cpu(signal, opt, machine=None, phase=0, mem=None):
+def make_cpu(signal, opt, machine=None, phase=0, mem=None, port_out=None):
     binary, sym = build(opt)
     edges, first, _ = signal
     cpu = Z80(port_in=Ear(edges, first), machine=machine) if machine else Z80(port_in=Ear(edges, first))
+    cpu.port_out = port_out
     if machine:
         cpu.frame_offset = phase
     if mem is not None:
@@ -231,9 +234,11 @@ def make_cpu(signal, opt, machine=None, phase=0, mem=None):
 
 
 def load(signal, length, block_id=0xa4, group=0, opt=Options(), dest=0x6000, machine=None,
-         phase=0, resume_from=None, extra_seconds=4.0, iy=0x5c3a, regs=None):
-    """Call p4.load (or p4.resume with the memory of an earlier Run)."""
-    cpu, sym = make_cpu(signal, opt, machine, phase, resume_from.cpu.mem if resume_from else None)
+         phase=0, resume_from=None, extra_seconds=4.0, iy=0x5c3a, regs=None, port_out=None):
+    """Call p4.load (or p4.resume with the memory of an earlier Run).
+    port_out(port, value, t), if given, sees every OUT."""
+    cpu, sym = make_cpu(signal, opt, machine, phase, resume_from.cpu.mem if resume_from else None,
+                        port_out)
     if resume_from is None:
         cpu.mem[HOOK_LOG] = 0
         cpu.mem[HINTS_SEEN] = 0

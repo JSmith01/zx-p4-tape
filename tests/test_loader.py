@@ -1,6 +1,7 @@
 """The loader on the Z80 core: every build option, exact lengths, parity,
 resume, guided rewinds, the hook, arguments, registers, other blocks, the
-threshold eye, a worn deck on four Spectrum models, repair and the flywheel.
+threshold eye, a worn deck on four Spectrum models, repair and the flywheel,
+and the same with border stripes.
 
     python3 tests/test_loader.py            # about 3 minutes on 10 cores
 """
@@ -112,15 +113,50 @@ def eye(job):
 
 
 def worn(job):
-    machine, seed = job
-    opt = Options()
+    machine, seed, border = job
+    opt = Options(border=border)
     data = payload(4096, seed)
     deck = channel.WORN.but(clock=channel.CLOCK_48 if machine in ('48k', 'pentagon') else CLOCK)
     sig = channel.play(pulses(data, 8, opt), deck, seed=seed)
     r = harness.load(sig, 4096, ID, 8, opt, dest=0x4000, machine=machine,
                      phase=random.Random(seed).randrange(70908))
     ok = r.status == 0 and r.mem(0x4000, 4096) == data
-    return f'worn deck on {machine} seed {seed}', ok, f'status {r.status} fixed {r.var("fixed")}'
+    return f'worn deck on {machine} seed {seed}{", stripes" if border else ""}', ok, \
+        f'status {r.status} fixed {r.var("fixed")}'
+
+
+def stripes():
+    """P4_LOAD_BORDER: an OUT on every edge, MIC and the speaker bit clear,
+    red and cyan in the pilot, blue and yellow in the data, a symbol's edges
+    flipping the colour. Off, the loader sends nothing."""
+    data = payload(1000, 16)
+    out = []
+    for border in (1, 0):
+        opt = Options(border=border)
+        outs = []
+        r = harness.load(ideal(pulses(data, 0, opt)), 1000, ID, 0, opt,
+                         port_out=lambda port, v, t: outs.append((port, v)) if not port & 1 else None)
+        out.append((r.status, outs))
+    (status, outs), (status0, outs0) = out
+    v = [x for _, x in outs]
+    pilot = {2, 5}
+    data_runs, run = [], 0                      # OUTs in each stretch of data colours
+    for a, b in zip(v, v[1:] + [None]):
+        if a & 7 not in pilot:
+            run += 1
+            if b is None or b & 7 in pilot:
+                data_runs.append(run)
+                run = 0
+    chunks = len(list(p4format.chunks(data, 0)))
+    ok = (status == 0 and status0 == 0 and not outs0
+          and all(x & 0x18 == 0 for x in v)                                  # MIC and speaker clear
+          and {x & 7 for x in v} == {1, 2, 5, 6}
+          and len(data_runs) == chunks and all(n == 261 * 8 for n in data_runs)  # every data edge
+          and all((a ^ b) & 7 == 7 for a, b in zip(v, v[1:])
+                  if (a & 7 in pilot) == (b & 7 in pilot)))                  # each edge flips
+    return 'border stripes: pilot red/cyan, data blue/yellow, MIC clear', ok, \
+        f'status {status}/{status0} OUTs {len(v)} (off: {len(outs0)}) colours {sorted({x & 7 for x in v})} ' \
+        f'data runs {data_runs}'
 
 
 def parity_one():
@@ -303,10 +339,10 @@ def repair_guard():
         f'fixed {[r.var("fixed") for r in runs]} repaired {[r.var("repaired") for r in runs]}'
 
 
-def repair_edges():
+def repair_edges(border=0):
     """No parity: a misread in the short last chunk's data, one in a CRC byte,
     and two in one chunk. The padding is known to be zero."""
-    opt = Options(repair=1, parity=0)
+    opt = Options(repair=1, parity=0, border=border)
     data = payload(2600, 11)                     # chunk 10 holds 40 bytes
     p = pulses(data, 0, opt)
     q = misread(p, data, 0, opt, 10, [4 * (3 + 20)])              # data byte 20
@@ -316,8 +352,14 @@ def repair_edges():
     ok = (all(r.status == 0 and r.mem(0x6010, 2600) == data and r.mem(0x6010 + 2600, 32) == bytes(32)
               and r.var('repaired') == failed(r) for r in runs)
           and max(r.var('repaired') for r in runs) == 3)
-    return 'repair: the short last chunk, a CRC byte, two in a chunk', ok, \
+    return 'repair: the short last chunk, a CRC byte, two in a chunk' + (', stripes' if border else ''), ok, \
         f'repaired {[r.var("repaired") for r in runs]}'
+
+
+def repair_edges_stripes():
+    """As repair_edges, with border stripes: their dead time must leave the
+    sampling phase as it was (tools/gen_timing.py)."""
+    return repair_edges(border=1)
 
 
 def repair_padding():
@@ -349,12 +391,12 @@ def repair_too_far():
     return 'repair: a confident misread is not guessed at', ok, f'status {r.status} repaired {r.var("repaired")}'
 
 
-def flywheel():
+def flywheel(border=0):
     """A hiss glitch in a chunk pilot, after calibration, fakes a sync."""
     data = payload(2048, 13)
     out = []
     for rep in (0, 1):
-        opt = Options(repair=rep)
+        opt = Options(repair=rep, border=border)
         p = pulses(data, 0, opt)
         span = [s for s in chunk_spans(data, 0, opt) if s[0] == 3][0]
         at = span[1] - 2 - 12                    # 12 pilot halves before the sync
@@ -362,7 +404,12 @@ def flywheel():
         q[at:at + 1] = [300, 300, q[at] - 600]
         r = harness.load(ideal(q), 2048, ID, 0, opt)
         out.append(r.status)
-    return 'flywheel: a false sync in the pilot costs nothing', out == [1, 0], str(out)
+    return 'flywheel: a false sync in the pilot costs nothing' + (', stripes' if border else ''), \
+        out == [1, 0], str(out)
+
+
+def flywheel_stripes():
+    return flywheel(border=1)
 
 
 def guided_repair(job):
@@ -427,20 +474,28 @@ def main():
                         for n in (1, 257, 3000):
                             for g in ((0, 3) if parity else (0,)):
                                 jobs.append((clean, (opt, n, g)))
-    for profile in (570, 855, 427):
-        for track in (0, 1):
-            jobs.append((eye, (Options(profile=profile, track=track), 4)))
-        jobs.append((eye, (Options(profile=profile, repair=1), 4)))
+    for profile in (570, 855, 427):                     # border stripes: a few clean loads
+        for opt in (Options(profile=profile, border=1), Options(profile=profile, track=0, border=1),
+                    Options(profile=profile, parity=0, repair=1, border=1)):
+            for n, g in ((1, 0), (3000, 3 if opt.parity else 0)):
+                jobs.append((clean, (opt, n, g)))
+    for border in (0, 1):
+        for profile in (570, 855, 427):
+            for track in (0, 1):
+                jobs.append((eye, (Options(profile=profile, track=track, border=border), 4)))
+            jobs.append((eye, (Options(profile=profile, repair=1, border=border), 4)))
     for machine in ('48k', '128k', 'plus3', 'pentagon'):
         for seed in range(2):
-            jobs.append((worn, (machine, seed)))
+            jobs.append((worn, (machine, seed, 0)))
+        jobs.append((worn, (machine, 0, 1)))
     for job in ((0, True), (8, False), (8, False, 1)):   # about 5 minutes each
         jobs.append((guided_big, job))
     for parity in (0, 1):
         jobs.append((guided_repair, parity))
     for fn in (parity_one, parity_last, parity_two_then_resume, guided_rewind, guided_parity_no_rewind,
                args, registers, hook_abort, other_block, repair_two, repair_guard, repair_edges,
-               repair_padding, repair_too_far, flywheel, repair_registers):
+               repair_padding, repair_too_far, flywheel, repair_registers, stripes, repair_edges_stripes,
+               flywheel_stripes):
         jobs.append((single, fn))
     for opt in {j[1][0] for j in jobs if j[0] is clean}:
         harness.build(opt)

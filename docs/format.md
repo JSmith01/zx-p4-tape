@@ -164,6 +164,15 @@ start value makes up the rest, and `gen_timing.py` counts those dead times in T-
 between two edges and the constants must be regenerated; `tests/test_loader.py` checks that the
 thresholds still sit between the symbols' counts.
 
+**Border stripes** (`P4_LOAD_BORDER`) keep the colour in E's low bits and flip it with the level, so
+each edge costs an `OUT ($FE),A` of 11 T more, and the sync 15 T more to change the colours. That time
+comes out of the debounce, not the margin, but it must not move the sampling phase: a symbol's dead time
+grows by exactly one pass, 11 + 11 + 16 = 38 T, with one more debounce pass after its first edge, and
+B's start takes the pass back. Growth of 22 T alone changes how the phase walks from symbol to symbol;
+the eye stays as wide, but symbols that land just past a threshold read up to a count further past it,
+outside the 1.5 counts repair tries. The longest dead time, after a byte's last edge, goes from 295 to
+306 T in profiles 570 and 427 with tracking: 0.72 of profile 427's shortest pulse.
+
 A symbol is one count: first half, debounce, second half, with B not reset between them. That is the
 period between like edges, less fixed dead times. The detecting sample trails its edge by 0 to 37 T,
 but the latency of the middle edge cancels, so a decision is uncertain by one pass (plus or minus

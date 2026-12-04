@@ -1,5 +1,6 @@
 """tools/p4build.py's binaries load a block: one piece, and split with the
-rest of the loader in contended RAM, guided, with a hook.
+rest of the loader in contended RAM, guided, with a hook, and with border
+stripes.
 
     python3 tests/test_build.py
 """
@@ -58,6 +59,8 @@ def main():
         check('profile 855, no tracking, saver included',
               ['--org', '0x9000', '--work', '0xb000', '--parbuf', '0xa000', '--profile', '855', '--no-track',
                '--save'], 4),
+        check('one piece, parity, border stripes',
+              ['--org', '0x8000', '--work', '0xb000', '--parbuf', '0xa000', '--load-border'], 8),
     ]
     sys.exit(0 if all(results) else 1)
 
