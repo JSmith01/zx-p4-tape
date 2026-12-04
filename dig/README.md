@@ -19,6 +19,7 @@ Everything here has run only in simulation.
 | `probe.asm` | the probe's Z80 program, as `probe.py` writes it (do not edit) |
 | `nrz.py` | run-length and byte-burst NRZ in the player model, Python readers only (`make dig-nrz`) |
 | `boot.asm`, `show.asm`, `make_show.py` | the P4 demo in A1, only the loader at ROM speed: a TZX, PZX and WAVs (`make dig-show`, below) |
+| `snafetch.py`, `tapesnap.py`, `snasurvey.py` | game snapshots (from the archive, or made from tapes in ZEsarUX) and the room they leave for a snapshot loader ([report](../docs/experiments/sna-loader-room.md)) |
 | `video.py`, `encode_video.swift` | film that tape on the Z80 core, from power-on to 30 s of the show, as a 1080p50 .mov (`make dig-video`) |
 | `../sim/digital.py` | the player model: band-limited render, DAC, AC coupling, input low-pass, comparator |
 | `../tests/test_dig.py`, `test_probe.py`, `test_nrz.py`, `test_digshow.py` | the tests |
