@@ -9,7 +9,7 @@ export SJASMPLUS ZX0
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes timing test test-quick test-dig test-probe test-digshow test-romfast dig-sweep dig-probe dig-nrz dig-show dig-romfast dig-video clean
+.PHONY: all lib example tapes timing test test-quick test-dig test-probe test-digshow test-sna2tape test-romfast dig-sweep dig-probe dig-nrz dig-show dig-romfast dig-video clean
 
 all: lib example
 
@@ -51,6 +51,7 @@ test-dig:
 	$(PYTHON) tests/test_nrz.py
 	$(DIG_ENV) $(PYTHON) tests/test_romfast.py
 	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
+	$(DIG_ENV) $(PYTHON) tests/test_sna2tape.py
 
 # The probe tape, with its comparison against the loader on the player model
 # (a few minutes).
@@ -83,6 +84,11 @@ dig-show:
 # through the player model, 48K, 128K and +3 (about 20 s; also in test-dig).
 test-digshow:
 	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
+
+# Snapshots to tape (dig/sna2tape.py): made-up snapshots loaded and started on
+# the Z80 core, 48K, 128K and +3 (about 10 s; also in test-dig).
+test-sna2tape:
+	$(DIG_ENV) $(PYTHON) tests/test_sna2tape.py
 
 # The fast ROM stage (dig/romfast.py): LD-BYTES on the core against each
 # timing (about 30 s; also in test-dig), and its margins swept through the

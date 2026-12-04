@@ -20,9 +20,10 @@ Everything here has run only in simulation.
 | `nrz.py` | run-length and byte-burst NRZ in the player model, Python readers only (`make dig-nrz`) |
 | `boot.asm`, `show.asm`, `make_show.py` | the P4 demo in A1, only the loader at ROM speed: a TZX, PZX and WAVs (`make dig-show`, below) |
 | `snafetch.py`, `tapesnap.py`, `snasurvey.py` | game snapshots (from the archive, or made from tapes in ZEsarUX) and the room they leave for a snapshot loader ([report](../docs/experiments/sna-loader-room.md)) |
+| `sna2tape.py` | a tape from a 48K `.sna` or `.z80`: the A1 loader at ROM speed, then the snapshot in A1, which starts the game and leaves 20-24 bytes behind (below) |
 | `video.py`, `encode_video.swift` | film that tape on the Z80 core, from power-on to 30 s of the show, as a 1080p50 .mov (`make dig-video`) |
 | `../sim/digital.py` | the player model: band-limited render, DAC, AC coupling, input low-pass, comparator |
-| `../tests/test_dig.py`, `test_probe.py`, `test_nrz.py`, `test_digshow.py` | the tests |
+| `../tests/test_dig.py`, `test_probe.py`, `test_nrz.py`, `test_digshow.py`, `test_sna2tape.py` | the tests |
 
 ```sh
 python3 dig/gen_loader.py --profile A5 -o build/dig/digload.asm   # the loader for another profile
@@ -117,6 +118,55 @@ dropout in the 14 KB block must stop it with report R, on the TZX on a 48K and t
 A1 block, 30 s of the show, then SPACE. The output is `build/dig/digshow.mov` (H.264 1080p50, 48 kHz
 PCM sound of the tape and the speaker, 51.3 s) and a thumbnail, `digshow.png`, taken at 40 s. It needs macOS
 for `swiftc` and AVFoundation, and takes about a minute.
+
+## Snapshots to tape
+
+`sna2tape.py` makes a tape of a 48K snapshot, `.sna` or `.z80`, that loads with the A1 loader and starts
+the game where the snapshot left it:
+
+```sh
+python3 dig/sna2tape.py game.z80 -o game.tzx                 # or .pzx, or .wav (--rate 48000)
+python3 dig/sna2tape.py game.sna -o game.tzx --rom standard  # the ROM's own timing for the BASIC part
+```
+
+The snapshot's RAM is all the game's, so the loader has to borrow some of it and give it back:
+
+1. **The ROM stage** is the demo tape's: the BASIC loader with the A1 loader packed in its REM line,
+   at F10 timing by default. The REM line's code pages in the 48K ROM and bank 0 on a 128K or +2A/+3,
+   locks the paging, and unpacks the loader (938 bytes, about 610 packed) to **X**: about 1 KB of
+   uncontended RAM (`$8000-$FFFF`), placed where the snapshot's own bytes there pack best.
+2. **The A1 stage** loads all the RAM but X, the part below X and the part above it. Each part goes
+   packed with ZX0 or as it is, whichever loads and unpacks sooner, in one block or two. The tool
+   picks from five layouts by their exact A1 time plus about 40 T a byte to unpack.
+3. **The finishing code** comes in that RAM, in **R**: a run of one value, anywhere in RAM, as long as
+   the code (about 160 bytes). Just before R is **W**, a stretch whose bytes pack well enough to make
+   room for X's own bytes, packed, as well. The code puts X's bytes back over the loader, unpacks W in
+   place, and sets I, IM, the border, IX, IY and the alternate registers.
+4. **T**, the last 20-24 bytes, sits just below the snapshot's SP. It fills R with its value, takes DE,
+   BC, HL and AF from its own tail, which ends at SP, and jumps to the PC, with EI if the snapshot had
+   interrupts on. R is set so that it is the snapshot's own value when the game's first instruction
+   runs.
+
+Interrupts stay off from the A1 stage on. What is left afterwards is T's bytes, in the part of the
+stack the game's next pushes overwrite. When no run of one value is long enough for R, R goes into the
+screen, where its fill changes the fewest visible pixels: pixels where ink and paper are the same don't
+count, and the top and bottom rows count least. When SP has no RAM below it, T goes there too. The
+tool reports where everything went.
+
+On the 100 games of the [snapshot survey](../docs/experiments/sna-loader-room.md) from 1986-1988, the
+game starts 11.3-19.0 s after the tape does, 16.4 s in the median, about 7.4 s of it the ROM stage. 98
+find a run for R. In *The Great Escape*, the fill changes 77 weighted pixels (a one-pixel gap in each
+of six character rows of the flagpole and the frame), in *Sir Fred* 4. On 268 other 48K snapshots, from
+that survey's first sample (smaller programs: 9.7 s in the median), one puts R in the screen (263
+weighted pixels), and three have SP at `$4002`, with T at the top of the screen.
+
+`make test-sna2tape` (also in `make test-dig`, about 10 s) runs the tapes on the Z80 core for six
+made-up snapshots, each sending the planner a different way, on a 48K, a 128K and a +3: the TZX's
+pulses, a 44.1 kHz WAV through the player model, and a dropout. At the jump to the PC, every register
+must be the snapshot's, and all of RAM but T and a damaged R. A failed block must stop the loader at
+its HALT, with a red border. `python3 tests/test_sna2tape.py game.z80 ...` runs real snapshots the same
+way. All 368 above pass. A snapshot of a 128K is refused, unless `--as48` takes a 48K game saved on
+one as a 48K.
 
 ## The probe tape: which profile your machine and player can take
 

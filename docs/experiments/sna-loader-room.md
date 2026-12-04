@@ -128,6 +128,23 @@ To fill 100 places, 118 games were tried, from the top down:
 
 Per-game figures are in [sna-survey-top100.jsonl](sna-survey-top100.jsonl).
 
+## Built: `dig/sna2tape.py`
+
+The scheme is now a tool: `sna2tape.py` makes a tape of a 48K snapshot that loads with the A1 loader
+and starts the game ([dig/README.md](../../dig/README.md#snapshots-to-tape)). It differs from the
+sketch above in three ways:
+
+- The loader runs in X, 1 KB of uncontended RAM chosen where its own bytes pack best, and those bytes
+  travel packed in a window W anywhere in RAM: the measurement's case B, with X and H apart.
+- The finishing code needs its own place, R, about 160 bytes: a run of one value, which the last step
+  fills back. Only the last 20-24 bytes, T, sit below SP, and they are all that is left.
+- All of RAM comes packed with ZX0 where that is quicker, so the A1 stage is short.
+
+On the Z80 core, all 100 games here and 268 of the first sample's 48K snapshots load and reach the
+snapshot's PC with every register and all of RAM but T as saved. Three of them put R in the screen,
+as none has a run of about 160 bytes of one value outside X: *The Great Escape* (a one-pixel gap in
+the flagpole and the frame on six character rows), *Sir Fred* (4 pixels) and one more.
+
 ## Caveats
 
 - These are snapshots taken at one moment, often a title screen. That is the right thing to measure,
