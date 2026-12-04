@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Make a tape from a 48K snapshot (.sna or .z80): a ROM-loaded BASIC program, then the snapshot in
-one or two A1 blocks, which starts the game where the snapshot left it.
+"""Make a tape from a snapshot (.sna or .z80) of a 48K, 128K, +2, +2A or +3: a ROM-loaded BASIC
+program, then the snapshot in A1 blocks, which starts the game where the snapshot left it.
 
     python3 dig/sna2tape.py game.z80 -o game.tzx      # or .pzx, .wav
     python3 dig/sna2tape.py game.sna -o game.tzx --rom standard
@@ -8,17 +8,22 @@ one or two A1 blocks, which starts the game where the snapshot left it.
 How it loads:
 
  1. The ROM loads a BASIC program whose REM line holds the A1 loader, packed with ZX0
-    (example/remstub.asm's scheme). On a 128K or +2A/+3 it pages in the 48K ROM and bank 0, and
-    locks the paging. It unpacks the loader to X, about 1 KB of the snapshot's own uncontended RAM
-    ($8000-$FFFF), chosen where the snapshot's bytes pack best.
- 2. The loader (dig/digload.asm, and a ZX0 unpacker) loads the snapshot's RAM around X: the 48K
-    below X and above it, each packed with ZX0 if that is quicker to load and unpack, as one A1 block
-    or two. Interrupts stay off from here to the end.
- 3. The bytes X held are in that RAM too, packed, in a place W whose own bytes pack well enough to
+    (example/remstub.asm's scheme). On a 128K or +2A/+3 it pages in the 48K ROM and bank 0; a 48K
+    tape locks the paging there. It unpacks the loader to X, about 1 KB of the snapshot's own
+    uncontended RAM, chosen where the snapshot's bytes pack best: $8000-$FFFF for a 48K tape, bank 2
+    ($8000-$BFFF) for a 128K one.
+ 2. A 128K tape first loads the banks the Z80 doesn't see at the end (all but 5, 2 and the one at
+    $C000), each paged in at $C000 in turn: packed with ZX0, as many to an A1 block as fit below X,
+    and unpacked from there; or as they are, straight to $C000, where packing doesn't pay.
+ 3. The loader loads the 48K the Z80 sees around X: the part below X and the part above it, each
+    packed with ZX0 if that is quicker to load and unpack, as one A1 block or two. Interrupts stay
+    off from here to the end. A 128K tape then sets $1FFD's ROM bit and the snapshot's $7FFD, and
+    the AY's registers where the snapshot has them.
+ 4. The bytes X held are in that RAM too, packed, in a place W whose own bytes pack well enough to
     leave room for them. Next to W is R: a run of one value as long as the finishing code, whose
     bytes it takes, anywhere in RAM. The finishing code in R puts X's bytes back over the loader,
     unpacks W's own bytes in place, and sets I, IM, the border and the registers.
- 4. It jumps to the last 20-24 bytes, T, which fill R back with its value, take DE, BC, HL and AF
+ 5. It jumps to the last 20-24 bytes, T, which fill R back with its value, take DE, BC, HL and AF
     and jump to the snapshot's PC, with EI if the snapshot had interrupts on. T sits just below the
     snapshot's SP, where the game's next pushes go, so the snapshot's stack ends where it began.
 
@@ -33,8 +38,10 @@ the middle of the screen.
 ZX0 (z88dk-zx0, $ZX0) packs everything; sjasmplus ($SJASMPLUS) assembles the code. Both default to
 $TOOLS_PATH, as dig/make_show.py has them.
 
-Snapshots of a 128K are refused, unless --as48 is given for a 48K game saved on a 128K: then only
-banks 5, 2 and 0 are used, as a 48K sees them.
+--target: a 128K snapshot makes a 128K tape, unless its paging is locked as a 48K has it (bank 0,
+the 48K ROM): then a 48K tape, which loads on a 48K too. --target 48k takes the 48K the Z80 sees of
+any 128K snapshot. A 128K tape on a 48K, or on a 128K locked in 48 BASIC, stops with 4 Out of memory
+before it loads anything.
 """
 import argparse
 import concurrent.futures as cf
@@ -59,19 +66,22 @@ DRES0 = 16                  # bytes at X's start for the low block's packed tail
 XSTACK = 24                 # X's stack: dig.load and dzx0
 DW = 16                     # bytes at R's start for W's packed tail
 B2STACK = 12
-UNPACK_T = 40               # T-states a byte for dzx0_standard, roughly
 GAP_MS = 100                # pause between A1 blocks
+BANK = 16384
 SCREEN, ATTRS, TOP = 0x4000, 0x5800, 0x10000
 
 
 # ----------------------------------------------------------------------------- snapshots
 
 class Snap:
-    """A 48K machine state: ram ($4000-$FFFF, 49152 bytes) and the registers (8-bit names; sp is the
-    stack pointer the game runs with, after a .sna's PC is popped)."""
+    """A machine state. ram is the 48K the Z80 sees, $4000-$FFFF: on a 128K, banks 5, 2 and the one
+    paged at $C000. The registers have 8-bit names; sp is the stack pointer the game runs with, after a
+    .sna's PC is popped. A 128K's state also has banks (0-7), p7ffd, and p1ffd for a +2A/+3 (or None);
+    ay is (its 16 registers, the one selected) where the snapshot has the AY's state."""
 
-    def __init__(self, ram, **regs):
+    def __init__(self, ram, banks=None, p7ffd=None, p1ffd=None, ay=None, **regs):
         self.ram = bytearray(ram)
+        self.banks, self.p7ffd, self.p1ffd, self.ay = banks, p7ffd, p1ffd, ay
         self.r = dict(regs)
 
     def __getattr__(self, k):
@@ -80,40 +90,51 @@ class Snap:
         except KeyError:
             raise AttributeError(k) from None
 
+    def as48(self):
+        """The 48K the Z80 sees, as a 48K snapshot."""
+        return Snap(self.ram, ay=self.ay, **self.r)
+
+    def locked48(self):
+        """A 128K's paging locked as a 48K has it: bank 0, the normal screen, the 48K ROM."""
+        return self.banks is not None and self.p7ffd & 0x3f == 0x30
+
+
+def snap128(banks, p7ffd, p1ffd=None, ay=None, **regs):
+    banks = {b: bytes(banks[b]) for b in range(8)}
+    if any(len(v) != 16384 for v in banks.values()):
+        raise ValueError('a bank is short')
+    return Snap(banks[5] + banks[2] + banks[p7ffd & 7], banks, p7ffd, p1ffd, ay, **regs)
+
 
 def _w(d, i):
     return d[i] | d[i + 1] << 8
 
 
-def parse_sna(d, as48=False):
+def parse_sna(d):
     if len(d) not in (49179, 131103, 147487):
         raise ValueError('not a .sna: %d bytes' % len(d))
-    ram = bytearray(d[27:27 + 49152])
     regs = dict(i=d[0], l_=d[1], h_=d[2], e_=d[3], d_=d[4], c_=d[5], b_=d[6], f_=d[7], a_=d[8],
                 l=d[9], h=d[10], e=d[11], d=d[12], c=d[13], b=d[14], iy=_w(d, 15), ix=_w(d, 17),
                 iff2=d[19] >> 2 & 1, r=d[20], f=d[21], a=d[22], sp=_w(d, 23), im=d[25] & 3,
                 border=d[26] & 7)
     regs['iff1'] = regs['iff2']
     if len(d) == 49179:
+        ram = bytearray(d[27:27 + 49152])
         sp = regs['sp']
         if sp < 0x4000 or sp > 0xfffe:
             raise ValueError('.sna with SP %04x: no PC on the stack' % sp)
         regs['pc'] = _w(ram, sp - 0x4000)
         regs['sp'] = (sp + 2) & 0xffff
-    else:
-        if not as48:
-            raise ValueError('a 128K .sna (use --as48 for a 48K game saved on a 128K)')
-        regs['pc'] = _w(d, 49179)
-        p = d[49181]
-        if p & 7:                                   # bank p&7 is in the file at $C000: bank 0 is later
-            rest, i = d[49183:], 0
-            for b in (0, 1, 3, 4, 6, 7):
-                if b == p & 7 or b in (2, 5):
-                    continue
-                if b == 0:
-                    ram[0x8000:] = rest[i:i + 16384]
-                i += 16384
-    return Snap(ram, **regs)
+        return Snap(ram, **regs)
+    # 128K: banks 5, 2 and the one paged, PC, $7FFD, TR-DOS, then the others from bank 0 up
+    regs['pc'], p7ffd = _w(d, 49179), d[49181]
+    banks = {5: d[27:16411], 2: d[16411:32795]}
+    banks.setdefault(p7ffd & 7, d[32795:49179])
+    i = 49183
+    for b in (0, 1, 3, 4, 6, 7):
+        if b not in banks:
+            banks[b], i = d[i:i + 16384], i + 16384
+    return snap128(banks, p7ffd, **regs)
 
 
 def _unrle(src, n):
@@ -128,7 +149,7 @@ def _unrle(src, n):
     return bytes(out[:n])
 
 
-def parse_z80(d, as48=False):
+def parse_z80(d):
     f12 = d[12] if d[12] != 255 else 1
     regs = dict(a=d[0], f=d[1], c=d[2], b=d[3], l=d[4], h=d[5], sp=_w(d, 8), i=d[10],
                 r=(d[11] & 0x7f) | (f12 & 1) << 7, border=f12 >> 1 & 7, e=d[13], d=d[14], c_=d[15],
@@ -148,12 +169,13 @@ def parse_z80(d, as48=False):
     regs['pc'] = _w(d, 32)
     hw = d[34]
     v3 = xlen != 23
-    is128 = hw in (3, 4) if not v3 else hw in (4, 5, 6, 7, 8, 9, 10, 12, 13)
+    # version 2: 3, 4 are 128K; version 3: 4-6 128K, 7, 8 +3, 12 +2, 13 +2A (9, 10: Pentagon, Scorpion)
+    plus3 = v3 and hw in (7, 8, 13)
+    is128 = hw in (3, 4) if not v3 else hw in (4, 5, 6, 7, 8, 12, 13)
     is48 = hw in (0, 1) or v3 and hw == 3
     if not is48 and not is128:
-        raise ValueError('a .z80 for hardware %d, not a 48K or 128K Spectrum' % hw)
-    if is128 and not as48:
-        raise ValueError('a 128K .z80 (use --as48 for a 48K game saved on a 128K)')
+        raise ValueError('a .z80 for hardware %d, not a 48K, 128K, +2, +2A or +3' % hw)
+    ay = (list(d[39:55]), d[38] & 15) if is128 or d[37] & 4 else None
     i, pages = 32 + xlen, {}
     while i + 3 <= len(d):
         ln, pg = _w(d, i), d[i + 2]
@@ -162,27 +184,48 @@ def parse_z80(d, as48=False):
             pages[pg], i = d[i:i + 16384], i + 16384
         else:
             pages[pg], i = _unrle(d[i:i + ln], 16384), i + ln
-    order = (8, 5, 3) if is128 else (8, 4, 5)       # 128K: banks 5, 2, 0 are pages 8, 5, 3
-    ram = b''.join(pages.get(p, bytes(16384)) for p in order)
-    return Snap(ram, **regs)
+    if is48:
+        ram = b''.join(pages.get(p, bytes(16384)) for p in (8, 4, 5))
+        return Snap(ram, ay=ay, **regs)
+    p1ffd = d[86] if plus3 and xlen >= 55 else None
+    if p1ffd is not None and p1ffd & 1:
+        raise ValueError("a +3 snapshot in the +3's special paging mode")
+    return snap128({b: pages.get(b + 3, bytes(16384)) for b in range(8)}, d[35], p1ffd, ay, **regs)
 
 
-def load(path, as48=False):
+def load(path):
     d = Path(path).read_bytes()
-    return parse_sna(d, as48) if str(path).lower().endswith('.sna') else parse_z80(d, as48)
+    return parse_sna(d) if str(path).lower().endswith('.sna') else parse_z80(d)
+
+
+def for_target(snap, target='auto'):
+    """The snapshot for a 48K tape or a 128K one. auto: 128K for a 128K snapshot, unless its paging
+    is locked as a 48K's (then the tape loads on a 48K too)."""
+    if snap.banks is None:
+        if target == '128k':
+            raise ValueError('a 48K snapshot: it makes a 48K tape, which loads on a 128K too')
+        return snap
+    if target == '48k' or target == 'auto' and snap.locked48():
+        return snap.as48()
+    return snap
 
 
 def write_sna(s, path):
-    """A 48K .sna of the state (for tests): PC pushed below SP."""
-    ram = bytearray(s.ram)
-    sp = (s.sp - 2) & 0xffff
-    ram[sp - 0x4000:sp - 0x4000 + 2] = bytes([s.pc & 255, s.pc >> 8])
+    """A .sna of the state (for tests): a 48K's PC pushed below SP; a 128K's after the third bank."""
     r = s.r
+    sp = s.sp if s.banks else (s.sp - 2) & 0xffff
     h = bytes([r['i'], r['l_'], r['h_'], r['e_'], r['d_'], r['c_'], r['b_'], r['f_'], r['a_'],
                r['l'], r['h'], r['e'], r['d'], r['c'], r['b'], r['iy'] & 255, r['iy'] >> 8,
                r['ix'] & 255, r['ix'] >> 8, r['iff2'] << 2, r['r'], r['f'], r['a'], sp & 255, sp >> 8,
                r['im'], r['border']])
-    Path(path).write_bytes(h + ram)
+    if s.banks:
+        p = s.p7ffd & 7
+        body = (s.banks[5] + s.banks[2] + s.banks[p] + bytes([s.pc & 255, s.pc >> 8, s.p7ffd, 0])
+                + b''.join(s.banks[b] for b in (0, 1, 3, 4, 6, 7) if b != p))
+    else:
+        body = bytearray(s.ram)
+        body[sp - 0x4000:sp - 0x4000 + 2] = bytes([s.pc & 255, s.pc >> 8])
+    Path(path).write_bytes(h + body)
 
 
 # ----------------------------------------------------------------------------- tools
@@ -234,19 +277,32 @@ def block_t(data):
 
 # ----------------------------------------------------------------------------- generated code
 
-def x_code(xcode, x1, loads, steps, b2):
-    """The loader's driver, then dig.load and dzx0. loads: [(addr, len)]; then steps, each
-    ('unpack', src, dst) or ('copy', src, dst, n)."""
+def x_code(xcode, x1, ops, b2):
+    """The loader's driver, then dig.load and dzx0. ops, in order: ('load', addr, len),
+    ('unpack', src, dst), ('copy', src, dst, n), ('page', $7FFD's value), ('page1ffd', value),
+    ('ay', 16 registers, the one selected)."""
     s = [f'    org ${xcode:04x}', 'drv:', '    di', f'    ld sp,${x1 & 0xffff:04x}']
-    for a, n in loads:
-        s += [f'    ld ix,${a:04x}', f'    ld de,{n}', '    call dig.load', '    jp nc,fail']
-    for st in steps:
-        s += [f'    ld hl,${st[1]:04x}', f'    ld de,${st[2]:04x}']
-        s += ['    call dzx0_standard'] if st[0] == 'unpack' else [f'    ld bc,{st[3]}', '    ldir']
+    for k, op in enumerate(ops):
+        if op[0] == 'load':
+            s += [f'    ld ix,${op[1]:04x}', f'    ld de,{op[2]}', '    call dig.load', '    jp nc,fail']
+        elif op[0] == 'unpack':
+            s += [f'    ld hl,${op[1]:04x}', f'    ld de,${op[2]:04x}', '    call dzx0_standard']
+        elif op[0] == 'copy':
+            s += [f'    ld hl,${op[1]:04x}', f'    ld de,${op[2]:04x}', f'    ld bc,{op[3]}', '    ldir']
+        elif op[0] in ('page', 'page1ffd'):
+            s += ['    ld bc,$7ffd' if op[0] == 'page' else '    ld bc,$1ffd', f'    ld a,{op[1]}',
+                  '    out (c),a']
+        elif op[0] == 'ay':                     # registers 0-15 from the table, then the selection
+            s += [f'    ld hl,ay{k}', '    xor a', f'ay{k}_next:', '    ld bc,$fffd', '    out (c),a',
+                  '    ld b,$c0', '    outi', '    inc a', '    cp 16', f'    jr c,ay{k}_next',
+                  '    ld b,$ff', f'    ld a,{op[2]}', '    out (c),a', f'    jr ay{k}_end',
+                  f'ay{k}: db ' + ','.join(map(str, op[1])), f'ay{k}_end:']
+        else:
+            raise ValueError(op)
     s += [f'    jp ${b2:04x}',
           'fail:', '    ld a,2', '    out ($fe),a', '    halt',      # interrupts are off: it stops here
           '    INCLUDE "digload_di.asm"']
-    if any(st[0] == 'unpack' for st in steps):
+    if any(op[0] == 'unpack' for op in ops):
         s += ['    INCLUDE "dzx0_standard.asm"']
     s += ['code_end:']
     return '\n'.join(s) + '\n'
@@ -301,7 +357,38 @@ def t_len(snap, at_sp):
     return 2 + 3 + 4 + (0 if at_sp else 3) + snap.iff1 + 3 + 8
 
 
-def stub_code(xcode, packed):
+def stub_code(xcode, packed, m128):
+    if m128:
+        paging = """\
+    di
+    ld bc,$1ffd                     ; +2A/+3: the 48K ROM (bit 2); a 128K takes it as $7ffd
+    ld a,4
+    out (c),a
+    ld b,$7f                        ; the 48K ROM, bank 0, the normal screen; not locked
+    ld a,$10
+    out (c),a
+    ld hl,$c000                     ; a 128K: bank 1's $C000 is not bank 0's
+    ld (hl),a
+    inc a
+    out (c),a
+    ld (hl),a
+    dec a
+    out (c),a
+    cp (hl)
+    jr z,is128
+    ei                              ; a 48K, or a 128K locked in 48 BASIC: 4 Out of memory
+    rst 8
+    db 3
+is128:"""
+    else:
+        paging = """\
+    di
+    ld bc,$1ffd                     ; +2A/+3: the 48K ROM (bit 2); a 128K takes it as $7ffd
+    ld a,4
+    out (c),a
+    ld b,$7f                        ; the 48K ROM, bank 0, the normal screen; locked
+    ld a,$30
+    out (c),a"""
     return f"""\
     org 0
 stub:
@@ -313,13 +400,7 @@ stub:
     jp ${RUN_AT:04x}
 payload:
     DISP ${RUN_AT:04x}
-    di
-    ld bc,$1ffd                     ; +2A/+3: the 48K ROM (bit 2); a 128K takes it as $7ffd
-    ld a,4
-    out (c),a
-    ld b,$7f                        ; the 48K ROM, bank 0, the normal screen; locked
-    ld a,$30
-    out (c),a
+{paging}
     ld hl,packed
     ld de,${xcode:04x}
     {'push de' if packed else 'ld bc,code_len'}
@@ -437,25 +518,50 @@ def fit_w(ram, r0, xz_len, lo_bound):
     return None
 
 
+def unpack_t(n, z):
+    """T-states dzx0_standard takes to unpack z bytes to n, measured on the core from contended RAM."""
+    return 21 * n + 100 * z
+
+
+def driver_max(snap, tmp):
+    """The driver's largest size for the snapshot: the code's sizes do not depend on addresses."""
+    ops = []
+    if snap.banks:
+        ops += [('load', 1, 1), ('page', 0), ('unpack', 1, 1)] * 6 + [('page', 0)]
+    ops += [('load', 1, 1), ('load', 1, 1), ('unpack', 1, 1), ('copy', 1, 1, 1), ('unpack', 1, 1)]
+    if snap.banks:
+        ops += [('page1ffd', 0), ('page', 0)]
+    if snap.ay:
+        ops += [('ay', [0] * 16, 0)]
+    return len(asm(x_code(0x8000, 0x8400, ops, 0x4000), tmp, 'x'))
+
+
 def plan(snap, quick=False, log=print):
     """Place X, W, R and T, make the image to load, and choose the blocks."""
     ram = snap.ram
     p = Plan()
     p.snap = snap
+    m128 = snap.banks is not None
+    pb = snap.p7ffd & 7 if m128 else 0
+    # the top of the RAM to load as the 48K view: on a 128K with bank 5 or 2 at $C000, that bank is
+    # loaded at its own address, and the view stops at $C000
+    top = 0xc000 if m128 and pb in (2, 5) else TOP
+    xtop = 0xc000 if m128 else TOP          # X: uncontended on every model, and never paged out
     with tempfile.TemporaryDirectory() as tmp:
         patched_digload(tmp)
-        # the code's sizes do not depend on its addresses
-        p.drv_max = len(asm(x_code(0x8000, 0x8400, [(0x4000, 1), (0x9000, 1)],
-                                   [('unpack', 0x5000, 0x9000), ('copy', 1, 2, 3),
-                                    ('unpack', 0x6000, 0x4000)], 0x4000), tmp, 'x'))
+        p.drv_max = driver_max(snap, tmp)
         p.b2_len = len(asm(b2_code(0x6000, snap, 0x8000, 0x5000, 0x5100, 0x6000, 100, 0, 0x7000, 0),
                            tmp, 'b2'))
 
     # T: just below SP if there is RAM there
     sp = snap.sp or TOP
     n = t_len(snap, True)
-    if SCREEN + n <= sp <= TOP:
+    if SCREEN + n <= sp <= top:
         p.t0, p.t_where = sp - n, 'below SP'
+    elif sp > top and sp - n - (0x8000 if pb == 5 else 0x4000) >= SCREEN:
+        n = t_len(snap, False)                  # the same bytes of bank 5 or 2, at their own address
+        p.t0 = sp - n - (0x8000 if pb == 5 else 0x4000)
+        p.t_where = f'below SP, in bank {pb} at its own address'
     else:
         # the screen, where n bytes of anything would show least: every bit changed, at worst
         n = t_len(snap, False)
@@ -471,7 +577,7 @@ def plan(snap, quick=False, log=print):
     for _ in range(4):
         nx = dres + p.drv_max + XSTACK
         # X: the uncontended window of that size whose bytes pack best, clear of T
-        cands = [a for a in list(range(0x8000, TOP - nx + 1, 32)) + [TOP - nx]
+        cands = [a for a in list(range(0x8000, xtop - nx + 1, 32)) + [xtop - nx]
                  if not (a < T[1] and T[0] < a + nx)]
         cands.sort(key=lambda a: deflate(ram[a - SCREEN:a - SCREEN + nx]))
         x0 = min(cands[:4], key=lambda a: len(zx0(bytes(ram[a - SCREEN:a - SCREEN + nx]))[0]))
@@ -485,7 +591,7 @@ def plan(snap, quick=False, log=print):
 
         def bound(r0):
             return max([SCREEN] + [hi for lo, hi in (X, T) if hi <= r0])
-        for a, b, v in runs(ram, nr, [X, T])[:16]:
+        for a, b, v in runs(ram[:top - SCREEN], nr, [X, T])[:16]:
             fw = fit_w(ram, b - nr, len(xz), bound(b - nr))
             if fw:
                 found = (0, b - nr, v, fw, 'in a run of %d bytes of %d' % (b - a, v))
@@ -510,7 +616,7 @@ def plan(snap, quick=False, log=print):
 
         # the image to load: W holds X's bytes and its own, packed; R the finishing code; T its end
         tc, m1 = t_code(snap, p.t0)
-        if p.t_where != 'below SP':
+        if p.t_where.startswith('in the screen'):
             p.t_damage = sum(damage(ram, p.t0 + k, v) for k, v in enumerate(tc))
         b2_at = p.b2_at
         after = 1 + 2 * (nr - 1) + m1           # M1s after LD R,A: JP T, the LDIR's, T's own
@@ -529,7 +635,7 @@ def plan(snap, quick=False, log=print):
         img(p.t0, tc)
         p.L = L
 
-        lo, hi = bytes(L[:x0 - SCREEN]), bytes(L[x1 - SCREEN:])
+        lo, hi = bytes(L[:x0 - SCREEN]), bytes(L[x1 - SCREEN:top - SCREEN])
         with cf.ThreadPoolExecutor(2) as ex:
             fl = ex.submit(zx0, lo, quick)
             fh = ex.submit(zx0, hi, quick) if hi else None
@@ -543,34 +649,81 @@ def plan(snap, quick=False, log=print):
         raise RuntimeError('the plan did not settle')
     p.lo, p.hi = lo, hi
 
-    # the blocks: packed or not, whichever loads and unpacks sooner
+    # the view's blocks: packed or not, whichever loads and unpacks sooner
     end = x0 + dres
     opts = [('as is', [(SCREEN, lo)] + ([(x1, hi)] if hi else []), [], 0)]
     if len(lo_z) + len(hi_z) <= end - SCREEN:       # one block: [hi_z | lo_z], ending at x0 + DRES
         a = end - len(lo_z) - len(hi_z)
         opts.append(('both packed, one block', [(a, hi_z + lo_z)],
                      ([('unpack', a, x1)] if hi else []) + [('unpack', a + len(hi_z), SCREEN)],
-                     len(lo) + len(hi)))
+                     unpack_t(len(lo), len(lo_z)) + unpack_t(len(hi), len(hi_z))))
     if hi:
         opts.append(('low packed, high as is', [(end - len(lo_z), lo_z), (x1, hi)],
-                     [('unpack', end - len(lo_z), SCREEN)], len(lo)))
-        # the high block packed in place at the top of RAM: its last k bytes (ZX0's delta) can't be
+                     [('unpack', end - len(lo_z), SCREEN)], unpack_t(len(lo), len(lo_z))))
+        # the high block packed in place at the top: its last k bytes (ZX0's delta) can't be
         # unpacked there, so they come in the low block and are copied up after
         hz, k = pack_top(hi, quick)
-        top = [('unpack', TOP - len(hz), x1)]
+        up = [('unpack', top - len(hz), x1)]
         a = end - len(lo_z) - k
         if a >= SCREEN:
-            opts.append(('both packed, two blocks', [(a, hi[len(hi) - k:] + lo_z), (TOP - len(hz), hz)],
-                         top + ([('copy', a, TOP - k, k)] if k else []) + [('unpack', a + k, SCREEN)],
-                         len(lo) + len(hi)))
+            opts.append(('both packed, two blocks', [(a, hi[len(hi) - k:] + lo_z), (top - len(hz), hz)],
+                         up + ([('copy', a, top - k, k)] if k else []) + [('unpack', a + k, SCREEN)],
+                         unpack_t(len(lo), len(lo_z)) + unpack_t(len(hi), len(hz))))
         if k <= dres:
-            opts.append(('high packed, low as is', [(SCREEN, lo + hi[len(hi) - k:]), (TOP - len(hz), hz)],
-                         top + ([('copy', x0, TOP - k, k)] if k else []), len(hi)))
+            opts.append(('high packed, low as is', [(SCREEN, lo + hi[len(hi) - k:]), (top - len(hz), hz)],
+                         up + ([('copy', x0, top - k, k)] if k else []), unpack_t(len(hi), len(hz))))
 
     def cost(o):
-        return sum(block_t(d) for _, d in o[1]) + GAP_MS * 3500 * (len(o[1]) - 1) + o[3] * UNPACK_T
+        return sum(block_t(d) for _, d in o[1]) + GAP_MS * 3500 * (len(o[1]) - 1) + o[3]
     p.options = [(o[0], cost(o) / 3.5e6) for o in opts]
-    p.mode, p.blocks, p.steps, _ = min(opts, key=cost)
+    p.mode, view_blocks, view_steps, _ = min(opts, key=cost)
+
+    # a 128K's other banks first, each paged in at $C000: packed ones staged below X, as many to a
+    # block as fit, and unpacked from there; the rest straight to $C000
+    p.blocks, p.ops, p.pauses, p.banks_out = [], [], [], []
+    if m128:
+        extra = [b for b in (0, 1, 3, 4, 6, 7) if b != pb]
+        with cf.ThreadPoolExecutor(len(extra)) as ex:
+            packed = dict(zip(extra, ex.map(lambda b: zx0(snap.banks[b], quick)[0], extra)))
+        group, size = [], 0
+
+        def flush():
+            if group:
+                blob = b''.join(packed[b] for b in group)
+                p.blocks.append((SCREEN, blob))
+                p.ops.append(('load', SCREEN, len(blob)))
+                at, ms = SCREEN, 0
+                for b in group:
+                    p.ops += [('page', 0x10 | b), ('unpack', at, 0xc000)]
+                    at += len(packed[b])
+                    ms += unpack_t(BANK, len(packed[b])) / 3500
+                p.pauses.append(GAP_MS + int(ms * 1.2))
+                group.clear()
+        for b in extra:
+            z = packed[b]
+            if block_t(z) + unpack_t(BANK, len(z)) < block_t(snap.banks[b]):
+                if size + len(z) > x0 - SCREEN:
+                    flush()
+                    size = 0
+                group.append(b)
+                size += len(z)
+                p.banks_out.append(f'{b}: {len(z)} packed')
+            else:
+                p.ops += [('page', 0x10 | b), ('load', 0xc000, BANK)]
+                p.blocks.append((0xc000, snap.banks[b]))
+                p.pauses.append(GAP_MS)
+                p.banks_out.append(f'{b}: as is')
+        flush()
+        p.ops.append(('page', 0x10 | (pb if pb not in (2, 5) else 0)))
+    p.ops += [('load', a, len(d)) for a, d in view_blocks] + view_steps
+    p.blocks += view_blocks
+    p.pauses += [GAP_MS] * len(view_blocks)
+    if m128:
+        # the snapshot's paging: $1FFD's ROM bit (a 128K's ROM 1 is a +3's ROM 3), then $7FFD
+        rom = snap.p1ffd & 4 if snap.p1ffd is not None else (snap.p7ffd >> 2 & 4)
+        p.ops += [('page1ffd', rom), ('page', snap.p7ffd)]
+    if snap.ay:
+        p.ops.append(('ay', snap.ay[0], snap.ay[1]))
     return p
 
 
@@ -589,13 +742,12 @@ def build(p):
     with tempfile.TemporaryDirectory() as tmp:
         patched_digload(tmp)
         xcode = p.x0 + p.dres
-        drv = asm(x_code(xcode, p.x1, [(a, len(d)) for a, d in p.blocks], p.steps,
-                         p.b2_at), tmp, 'x')
+        drv = asm(x_code(xcode, p.x1, p.ops, p.b2_at), tmp, 'x')
         assert len(drv) <= p.drv_max
         packed, _ = zx0(drv)
         use_zx0 = len(packed) + 68 + 4 < len(drv)
         (Path(tmp) / 'xcode.bin').write_bytes(packed if use_zx0 else drv)
-        p.stub = asm(stub_code(xcode, use_zx0), tmp, 'stub')
+        p.stub = asm(stub_code(xcode, use_zx0, p.snap.banks is not None), tmp, 'stub')
     p.drv_len, p.drv_packed = len(drv), len(packed) if use_zx0 else None
     return p
 
@@ -610,8 +762,8 @@ def tape_of(p, name, layout='fast'):
     tape = digtape.Tape(lay.rom)
     tape.rom_basic(name[:10], make_example.BASIC, autostart=2, pause_ms=lay.basic, rem_code={1: p.stub},
                    header_pause_ms=lay.header)
-    for k, (_, d) in enumerate(p.blocks):
-        tape.dig(d, PROFILE, lay.end if k == len(p.blocks) - 1 else GAP_MS)
+    for k, ((_, d), ms) in enumerate(zip(p.blocks, p.pauses)):
+        tape.dig(d, PROFILE, lay.end if k == len(p.blocks) - 1 else ms)
     return tape
 
 
@@ -620,15 +772,20 @@ def report(p, tape):
     secs = sum(make_show.tape_pulses(tape)) / 3_500_000
     rom = tape.map()[0]['start']
     lines = [
-        f'snapshot: PC {s.pc:04x}, SP {s.sp:04x}, IM {s.im}, interrupts {"on" if s.iff1 else "off"}',
+        f'snapshot: {"128K" if s.banks else "48K"}, PC {s.pc:04x}, SP {s.sp:04x}, IM {s.im}, '
+        f'interrupts {"on" if s.iff1 else "off"}'
+        + (f', $7FFD {s.p7ffd:02x}' if s.banks else '') + (f', $1FFD {s.p1ffd:02x}' if s.p1ffd is not None else '')
+        + (', AY' if s.ay else ''),
         f'loader X: {p.x0:04x}-{p.x1 - 1:04x} ({p.x1 - p.x0} bytes; its own bytes pack to {len(p.xz)})',
         f'  code {p.drv_len} bytes, ' + (f'{p.drv_packed} packed in the REM line' if p.drv_packed
                                          else 'as is in the REM line') + f' ({len(p.stub)} with the stub)',
         f'W: {p.w0:04x}-{p.r0 - 1:04x} ({p.r0 - p.w0} bytes, packed to {len(p.wz)}, X\'s bytes with them)',
         f'R: {p.r0:04x}-{p.r0 + p.nr - 1:04x} ({p.nr} bytes), {p.r_where}; filled with {p.fill}',
         f'T: {p.t0:04x}-{p.t0 + p.t_n - 1:04x} ({p.t_n} bytes, {p.t_where}): left behind',
-        f'blocks: {p.mode}: ' + ', '.join(f'{len(d)} bytes at {a:04x}' for a, d in p.blocks),
+        f'blocks: ' + ', '.join(f'{len(d)} bytes at {a:04x}' for a, d in p.blocks),
+        f'  the 48K the Z80 sees: {p.mode}',
         '  (estimates: ' + ', '.join(f'{m} {t:.1f} s' for m, t in p.options) + ')',
+    ] + ([f'  banks first: ' + ', '.join(p.banks_out)] if p.banks_out else []) + [
         f'tape: {secs:.1f} s (ROM stage {rom:.1f} s)',
     ]
     if s.iff1 != s.iff2:
@@ -643,17 +800,19 @@ def report(p, tape):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('snapshot', help='.sna or .z80, 48K')
+    ap.add_argument('snapshot', help='.sna or .z80: 48K, 128K, +2, +2A or +3')
     ap.add_argument('-o', '--out', required=True, help='the tape: .tzx, .pzx or .wav')
     ap.add_argument('--rom', choices=list(make_show.LAYOUTS), default='fast',
                     help="the ROM stage: 'fast' (the default: F10 timing, short pauses) or 'standard'")
     ap.add_argument('--name', help='the program name on the tape (default: from the file name)')
     ap.add_argument('--rate', type=int, default=44100, help='for a .wav (default %(default)s)')
     ap.add_argument('--quick', action='store_true', help="ZX0's quick mode: a little bigger, much sooner")
-    ap.add_argument('--as48', action='store_true', help='take a 128K snapshot as a 48K one')
+    ap.add_argument('--target', choices=('auto', '48k', '128k'), default='auto',
+                    help="the tape's machine: auto (the default) makes a 128K snapshot's tape for a 128K, "
+                         "unless its paging is locked as a 48K's; 48k takes the 48K the Z80 sees")
     a = ap.parse_args()
     try:
-        snap = load(a.snapshot, a.as48)
+        snap = for_target(load(a.snapshot), a.target)
         p = make(snap, a.quick)
     except (ValueError, RuntimeError) as e:
         sys.exit(f'{a.snapshot}: {e}')

@@ -141,7 +141,9 @@ sketch above in three ways:
 - All of RAM comes packed with ZX0 where that is quicker, so the A1 stage is short.
 
 On the Z80 core, all 100 games here and 268 of the first sample's 48K snapshots load and reach the
-snapshot's PC with every register and all of RAM but T as saved. Three of them put R in the screen,
+snapshot's PC with every register and all of RAM but T as saved; so do its 68 128K snapshots, with all
+eight banks, the paging and the AY. A 128K tape loads the other five banks first and keeps X in bank
+2. Three of them put R in the screen,
 as none has a run of about 160 bytes of one value outside X: *The Great Escape* (a one-pixel gap in
 the flagpole and the frame on six character rows), *Sir Fred* (4 pixels) and one more.
 

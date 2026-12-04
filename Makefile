@@ -3,13 +3,14 @@ PYTHON ?= python3
 SJASMPLUS ?= $(TOOLS_PATH)/sjasmplus/sjasmplus
 ZESARUX ?= $(TOOLS_PATH)/zesarux/zesarux
 ZX0 ?= $(TOOLS_PATH)/z88dk/bin/z88dk-zx0
+CC ?= cc
 export SJASMPLUS ZX0
 
 # Default library build for programs that link binaries rather than INCLUDE
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes timing test test-quick test-dig test-probe test-digshow test-sna2tape test-romfast dig-sweep dig-probe dig-nrz dig-show dig-romfast dig-video clean
+.PHONY: all lib example tapes timing test test-quick test-dig test-probe test-digshow test-sna2tape sna2tape sna2tape-blobs test-romfast dig-sweep dig-probe dig-nrz dig-show dig-romfast dig-video clean
 
 all: lib example
 
@@ -51,7 +52,7 @@ test-dig:
 	$(PYTHON) tests/test_nrz.py
 	$(DIG_ENV) $(PYTHON) tests/test_romfast.py
 	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
-	$(DIG_ENV) $(PYTHON) tests/test_sna2tape.py
+	$(MAKE) test-sna2tape
 
 # The probe tape, with its comparison against the loader on the player model
 # (a few minutes).
@@ -85,10 +86,24 @@ dig-show:
 test-digshow:
 	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
 
-# Snapshots to tape (dig/sna2tape.py): made-up snapshots loaded and started on
-# the Z80 core, 48K, 128K and +3 (about 10 s; also in test-dig).
-test-sna2tape:
-	$(DIG_ENV) $(PYTHON) tests/test_sna2tape.py
+# Snapshots to tape (dig/sna2tape.py): made-up 48K and 128K snapshots loaded and
+# started on the Z80 core, 48K, 128K and +3, each tape the same bytes from the C
+# program as from the Python (about a minute; also in test-dig).
+test-sna2tape: build/sna2tape
+	$(DIG_ENV) $(PYTHON) tests/test_sna2tape.py --exe build/sna2tape
+
+# The same tool as one program, build/sna2tape: it needs a C compiler and zlib,
+# no assembler or packer. Copy it anywhere.
+sna2tape: build/sna2tape
+
+build/sna2tape: dig/sna2tape.c dig/sna2tape_blobs.h
+	mkdir -p build
+	$(CC) -O2 -Wall -o $@ dig/sna2tape.c -lz -lm -lpthread
+
+# Its pre-assembled code, after a change to dig/digload.asm, dzx0_standard.asm or
+# example/make_example.py's BASIC line (needs sjasmplus).
+sna2tape-blobs:
+	$(DIG_ENV) $(PYTHON) dig/gen_sna2tape_blobs.py
 
 # The fast ROM stage (dig/romfast.py): LD-BYTES on the core against each
 # timing (about 30 s; also in test-dig), and its margins swept through the
