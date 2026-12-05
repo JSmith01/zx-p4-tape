@@ -11,6 +11,10 @@ standard blocks, and OUT/p4demo.json with the payloads' file names for
 tests/test_example.py: boot.bin (at $8000), code.bin (at code_at), the P4
 blocks in tape order, and demo.sym with both parts' symbols.
 
+With --border the P4 loader draws ROM-like border stripes (P4_LOAD_BORDER),
+into build/example-border as p4demo-border.*; the hook then leaves the
+border to them.
+
 With --rom it builds the baseline instead, into build/example-rom: the same
 demo with the code, the screen and the block as headerless ROM-format
 blocks, loaded by the ROM's LD-BYTES (demo.asm with DEMO_ROM). Its files are
@@ -66,9 +70,10 @@ def symbols(path):
     return sym
 
 
-def build(out, sjasmplus, zx0, profile='570', track=True, rom=False, define=()):
+def build(out, sjasmplus, zx0, profile='570', track=True, rom=False, define=(), border=False):
     """Build the demo into OUT and return its p4tape.Tape."""
     name = 'romdemo' if rom else 'p4demo'
+    stem = name + ('-border' if border else '')        # file names; the BASIC name stays
     out.mkdir(parents=True, exist_ok=True)
     scr = figure.backdrop()
     data, at_lower, at_upper = block()
@@ -80,7 +85,8 @@ def build(out, sjasmplus, zx0, profile='570', track=True, rom=False, define=()):
                                        f'W87_LOWER equ ${at_lower:04x}\n'
                                        f'W87_UPPER equ ${at_upper:04x}\n'
                                        f'P4_PROFILE equ {profile}\n'
-                                       f'P4_TRACK equ {1 if track else 0}\n')
+                                       f'P4_TRACK equ {1 if track else 0}\n'
+                                       f'P4_LOAD_BORDER equ {1 if border else 0}\n')
     define = [*define, '-DDEMO_ROM=1'] if rom else list(define)
     subprocess.run([sjasmplus, '--nologo', '--msg=war', f'-I{out}', *define, f'--outprefix={out}/',
                     f'--sym={out / "demo.sym"}', str(ROOT / 'example' / 'demo.asm')], check=True)
@@ -95,21 +101,21 @@ def build(out, sjasmplus, zx0, profile='570', track=True, rom=False, define=()):
     stub = (out / 'remstub.bin').read_bytes()
     tape = p4tape.Tape()
     tape.rom_basic(name, BASIC, autostart=2, rem_code={1: stub})
-    zxtap.write_tap(out / f'{name}-rom.tap', [it.payload for it in tape.items])
+    zxtap.write_tap(out / f'{stem}-rom.tap', [it.payload for it in tape.items])
     blocks = [('code.bin', sym['CODE_ID']), ('screen.scr', sym['SCREEN_ID']), ('data.bin', sym['DATA_ID'])]
     for fname, block_id in blocks:
         if rom:
             tape.rom(zxtap.data_block((out / fname).read_bytes()))
         else:
             tape.p4((out / fname).read_bytes(), block_id, group=sym['GROUP'], profile=profile)
-    tape.write_tzx(out / f'{name}.tzx')
-    tape.write_pzx(out / f'{name}.pzx')
-    tape.write_wav(out / f'{name}.wav')
-    (out / f'{name}.json').write_text(json.dumps({
+    tape.write_tzx(out / f'{stem}.tzx')
+    tape.write_pzx(out / f'{stem}.pzx')
+    tape.write_wav(out / f'{stem}.wav')
+    (out / f'{stem}.json').write_text(json.dumps({
         'boot': 'boot.bin', 'code': 'code.bin', 'code_at': sym['CODE_AT'], 'symbols': 'demo.sym',
-        'stub': 'remstub.bin', 'rom_blocks': f'{name}-rom.tap', 'screen': 'screen.scr', 'data': 'data.bin',
+        'stub': 'remstub.bin', 'rom_blocks': f'{stem}-rom.tap', 'screen': 'screen.scr', 'data': 'data.bin',
         'p4_blocks': [] if rom else [[f, i, sym['GROUP']] for f, i in blocks]}) + '\n')
-    print(f'{name}: boot {len(boot)} bytes, {len(stub)} packed in the REM line; code {len(code)} bytes; '
+    print(f'{stem}: boot {len(boot)} bytes, {len(stub)} packed in the REM line; code {len(code)} bytes; '
           f'tape {tape.duration():.1f} s -> {out}')
     return tape
 
@@ -124,11 +130,14 @@ def main():
     p.add_argument('--profile', default='570', choices=('570', '855', '427'))
     p.add_argument('--no-track', action='store_true', help='build the loader without wow tracking')
     p.add_argument('--rom', action='store_true', help='the baseline: screen and block in the ROM format')
+    p.add_argument('--border', action='store_true', help='the P4 loader draws ROM-like border stripes')
     p.add_argument('-D', dest='define', action='append', default=[], type=lambda d: '-D' + d,
                    help='a define for demo.asm, as NAME=VALUE')
     a = p.parse_args()
-    out = Path(a.out or ROOT / 'build' / ('example-rom' if a.rom else 'example'))
-    build(out, a.sjasmplus, a.zx0, a.profile, not a.no_track, a.rom, a.define)
+    if a.rom and a.border:
+        p.error('--border is for the P4 demo')
+    out = Path(a.out or ROOT / 'build' / ('example-rom' if a.rom else 'example-border' if a.border else 'example'))
+    build(out, a.sjasmplus, a.zx0, a.profile, not a.no_track, a.rom, a.define, a.border)
 
 
 if __name__ == '__main__':

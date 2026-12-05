@@ -24,6 +24,8 @@ example:
 # loader. The other tapes in tapes/ come from the experiment branches.
 tapes: example
 	cp build/example/p4demo.tzx build/example/p4demo.pzx .
+	$(PYTHON) example/make_example.py --border --sjasmplus "$(SJASMPLUS)" --zx0 "$(ZX0)"
+	cp build/example-border/p4demo-border.tzx build/example-border/p4demo-border.pzx .
 	$(PYTHON) example/make_example.py --rom --sjasmplus "$(SJASMPLUS)" --zx0 "$(ZX0)"
 	cp build/example-rom/romdemo.tzx tapes/rom.tzx
 	cp build/example-rom/romdemo.pzx tapes/rom.pzx

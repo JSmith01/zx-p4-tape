@@ -1,6 +1,6 @@
 """The demo end to end on the Z80 core: boot the 48K ROM, type LOAD "", and
 play the whole demo tape to it (clean, then through the worn deck, on a 48K
-and a 128K). The ROM loads the BASIC loader, which runs the REM line's code;
+and a 128K; then the build with P4's border stripes). The ROM loads the BASIC loader, which runs the REM line's code;
 that unpacks the boot, which loads the demo code in P4; the code loads the
 other P4 blocks, plays the show until a key is pressed (here after
 SHOW_FRAMES frames) and returns to BASIC.
@@ -30,6 +30,7 @@ import zxtap                                            # noqa: E402
 from z80 import Z80                                     # noqa: E402
 
 OUT = ROOT / 'build' / 'example'
+STEM = 'p4demo'                                         # the demo's file names in OUT
 ROM = Path(os.environ.get('ZX_ROM48', ROOT.parent / 'zx3d' / '.tools' / 'zesarux' / '48.rom'))
 WAIT_KEY = 0x15d4                                       # the ROM waiting for a key
 MAIN_4 = 0x1303                                         # the HALT before a report
@@ -41,7 +42,7 @@ SHOW_FRAMES = 50
 
 
 def load_info():
-    info = json.loads((OUT / 'p4demo.json').read_text())
+    info = json.loads((OUT / f'{STEM}.json').read_text())
     sym = {}
     for line in (OUT / info['symbols']).read_text().splitlines():
         m = re.match(r'(\S+):\s+EQU\s+0x([0-9A-Fa-f]+)', line)
@@ -86,7 +87,12 @@ def show(cpu, sym, shown, limit):
 
 
 def run(job):
-    deck_name, machine, seed = job
+    global OUT, STEM
+    deck_name, machine, seed, border = job
+    if border:                                          # make_example.py --border
+        OUT, STEM = ROOT / 'build' / 'example-border', 'p4demo-border'
+    else:
+        OUT, STEM = ROOT / 'build' / 'example', 'p4demo'
     info, sym = load_info()
     scr = (OUT / info['screen']).read_bytes()
     data = (OUT / info['data']).read_bytes()
@@ -94,10 +100,13 @@ def run(job):
         clock=channel.CLOCK_48 if machine == '48k' else channel.CLOCK_128)
     pulses = tape_pulses(info)
 
-    name = f'demo, {deck_name} tape, {machine}, seed {seed}'
+    name = f'demo{" with stripes" if border else ""}, {deck_name} tape, {machine}, seed {seed}'
     cpu = booted(machine)
     if cpu is None:
         return name, False, 'the ROM did not boot'
+    stripes = [0]                       # P4's data stripes: blue or yellow, MIC clear
+    cpu.port_out = lambda port, v, t: stripes.__setitem__(0, stripes[0] + 1) \
+        if not port & 1 and v & 0x1f in (1, 6) else None
     retries = 0
     while True:
         for key in KEYS:                                # the editor takes one key a wait
@@ -133,11 +142,11 @@ def run(job):
     data_ok = bytes(cpu.mem[0xc000:0xc000 + len(data)]) == data
     report = cpu.mem[ERR_NR]
     ok = (stop == MAIN_4 and report == 0xff and result == 0 and screen_ok and data_ok
-          and shown[0] >= SHOW_FRAMES)
+          and shown[0] >= SHOW_FRAMES and (stripes[0] > 100_000 if border else stripes[0] < 100))
     return (name, ok,
             f'reported {"0 OK" if stop == MAIN_4 and report == 0xff else (stop, report)} '
             f'result {result} screen {screen_ok} data {data_ok} show {shown[0]} frames '
-            f'fixed {cpu.mem[sym["p4.fixed"]]} ROM retries {retries} in {cpu.t / 3_546_900:.0f} s')
+            f'fixed {cpu.mem[sym["p4.fixed"]]} ROM retries {retries} stripes {stripes[0]} in {cpu.t / 3_546_900:.0f} s')
 
 
 def relocated(at):
@@ -181,7 +190,9 @@ def stopped(part):
 
 def main():
     subprocess.run([sys.executable, str(ROOT / 'example' / 'make_example.py')], check=True)
-    jobs = [('clean', '48k', 0), ('clean', '128k', 0), ('worn', '48k', 1), ('worn', '128k', 2)]
+    subprocess.run([sys.executable, str(ROOT / 'example' / 'make_example.py'), '--border'], check=True)
+    jobs = [('clean', '48k', 0, 0), ('clean', '128k', 0, 0), ('worn', '48k', 1, 0), ('worn', '128k', 2, 0),
+            ('clean', '48k', 0, 1), ('worn', '128k', 2, 1)]
     with ProcessPoolExecutor() as pool:
         results = [relocated(at) for at in (23760, 23760 + 58, 24001)]
         results += [stopped(part) for part in ('boot', 'code')]

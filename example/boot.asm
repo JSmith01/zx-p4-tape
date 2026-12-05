@@ -92,9 +92,11 @@ load_block:
 hook:
     cp 2
     jr z,.waiting
+    IF !P4_LOAD_BORDER
     ld a,(p4.got)                   ; the border counts the chunks
     and 7
     out ($fe),a
+    ENDIF                           ; (with stripes, the loader draws it)
     or a
     ret
 .waiting:

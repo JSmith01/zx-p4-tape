@@ -139,12 +139,15 @@ player, as a WAV that its branch builds (`make dig-show`); its TZX and PZX show 
 and its video are also of the A1 loader as first built (2,652 bytes, 744 packed). It now shares its
 samples in two tails and is 828 bytes, 584 packed; it reads every half as before. A1 with the shortened
 ROM stage has tapes but no film: [TZX](tapes/digital-a1-rom-turbo.tzx),
-[PZX](tapes/digital-a1-rom-turbo.pzx), built from its branch as it is now.
+[PZX](tapes/digital-a1-rom-turbo.pzx), built from its branch as it is now. P4 with border stripes also has tapes but
+no film: the same demo, with the loader drawing the ROM's red/cyan and blue/yellow stripes
+(`make_example.py --border`).
 
 | format | tape | video | tape files |
 |---|---|---|---|
 | ROM format (baseline) | 118.0 s | [youtu.be/YK2aR1u6R0g](https://youtu.be/YK2aR1u6R0g) | [TZX](tapes/rom.tzx), [PZX](tapes/rom.pzx) |
 | P4 570 | 71.8 s | [youtu.be/R5TKVXajMpU](https://youtu.be/R5TKVXajMpU) | [TZX](p4demo.tzx), [PZX](p4demo.pzx) |
+| P4 570 with ROM-like border stripes (`P4_LOAD_BORDER`) | 72.8 s | - | [TZX](p4demo-border.tzx), [PZX](p4demo-border.pzx) |
 | 4B5B NRZI, cell 1000 T (Z80 demo) | 82.8 s | [youtu.be/GICGGUmvOkk](https://youtu.be/GICGGUmvOkk) | [TZX](tapes/nrz-4b5b-c1000.tzx), [PZX](tapes/nrz-4b5b-c1000.pzx) |
 | FM, window 570 T (Z80 demo) | 77 s | [youtu.be/fP78RxtB6g4](https://youtu.be/fP78RxtB6g4) | [TZX](tapes/fm-h570.tzx), [PZX](tapes/fm-h570.pzx) |
 | MFM, window 285 T (Z80 demo) | 49 s | [youtu.be/roYs1J7nXws](https://youtu.be/roYs1J7nXws) | [TZX](tapes/mfm-285.tzx), [PZX](tapes/mfm-285.pzx) |
