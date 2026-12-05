@@ -25,15 +25,17 @@ The snapshots are made up here, each to send the planner a different way:
              locked, IM 2, interrupts off
   bank5      128K with bank 5 at $C000 and SP there: T goes at bank 5's own address
   lock48     128K locked as a 48K: a 48K tape, which loads on a 48K too
+  pent       a Pentagon 128's, as a .z80 (hardware 9) and read back: bank 3 at $C000, the AY
 
-The 48K snapshots on a 48K, a 128K and a +3 (the 128K takes the $1FFD write as $7FFD), the 128K ones
-on a 128K and a +3, from the TZX's pulses. Then 'roomy' and 'b128' from a 44.1 kHz WAV through the
+The 48K snapshots on a 48K, a 128K, a +3 and a Pentagon (the 128K and the Pentagon take the $1FFD
+write as $7FFD), the 128K ones on a 128K, a +3 and a Pentagon, from the TZX's pulses. The Pentagon
+here is the core with no contention and its frame, decoding $7FFD as a 128K does. Then 'roomy' and 'b128' from a 44.1 kHz WAV through the
 player model (sim/digital.py); 'roomy' with 2 ms of silence in its A1 block, which must stop the loader
 at its HALT with interrupts off and a red border; and 'b128' on a 48K, which must stop with
 4 Out of memory.
 
 Files given on the command line are run as found (for real games, kept out of the repository), on a
-128K if the tape is for one, else on a 48K, or on --machine (48k, 128k or plus3); with --target as
+128K if the tape is for one, else on a 48K, or on --machine (48k, 128k, plus3 or pentagon); with --target as
 sna2tape.py takes it.
 
 --exe names dig/sna2tape.c's program: each job's tape (TZX, or the WAV) must then be the same bytes
@@ -61,9 +63,10 @@ import make_show                                        # noqa: E402
 import sna2tape                                         # noqa: E402
 import test_example as tx                               # noqa: E402
 
-CLOCKS = {'48k': digital.CLOCK_48, '128k': digital.CLOCK_128, 'plus3': digital.CLOCK_128}
+CLOCKS = {'48k': digital.CLOCK_48, '128k': digital.CLOCK_128, 'plus3': digital.CLOCK_128,
+          'pentagon': digital.CLOCK_48}
 KINDS48 = ('roomy', 'tight', 'full', 'noise', 'lownoise', 'sna')
-KINDS128 = ('b128', 'shadow', 'bank5', 'lock48')
+KINDS128 = ('b128', 'shadow', 'bank5', 'pent', 'lock48')
 KINDS = KINDS48 + KINDS128
 BANK = 16384
 OUT_OF_MEMORY = 3
@@ -155,6 +158,10 @@ def synthetic128(kind, rnd):
         p7ffd, r = 0x2f, regs(rnd, sp=0x9000, pc=0xd000, im=2, iff1=0, iff2=0, i=0xfe)
     elif kind == 'bank5':
         p7ffd, r = 0x15, regs(rnd, sp=0xf000, pc=0xc200)  # SP in bank 5, seen at $C000
+    elif kind == 'pent':
+        p7ffd, r = 0x13, regs(rnd, sp=0xbf00, pc=0xc180, iff1=0, iff2=0)
+        ay = ([rnd.randrange(256) for _ in range(16)], 14)
+        return sna2tape.snap128(banks, p7ffd, ay=ay, pentagon=True, **r)
     else:                                       # lock48
         p7ffd, r = 0x30, regs(rnd, sp=0xff00, pc=0xc100)
         banks[0][0x2000:0x3000] = bytes(0x1000)
@@ -162,14 +169,16 @@ def synthetic128(kind, rnd):
 
 
 def write_z80(s, path):
-    """A version 3 .z80 of the state, every page as it is: 48K (hardware 0), 128K (4) or +3 (7)."""
+    """A version 3 .z80 of the state, every page as it is: 48K (hardware 0), 128K (4), +3 (7) or
+    Pentagon 128 (9)."""
     r = s.r
     h = bytearray(87 if s.p1ffd is not None else 86)
     h[0:6] = bytes([r['a'], r['f'], r['c'], r['b'], r['l'], r['h']])
     h[8:13] = bytes([s.sp & 255, s.sp >> 8, r['i'], r['r'] & 0x7f, r['r'] >> 7 | r['border'] << 1])
     h[13:30] = bytes([r['e'], r['d'], r['c_'], r['b_'], r['e_'], r['d_'], r['l_'], r['h_'], r['a_'], r['f_'],
                       r['iy'] & 255, r['iy'] >> 8, r['ix'] & 255, r['ix'] >> 8, r['iff1'], r['iff2'], r['im']])
-    h[30:35] = bytes([len(h) - 32, 0, s.pc & 255, s.pc >> 8, 0 if not s.banks else 4 if s.p1ffd is None else 7])
+    hw = 0 if not s.banks else 9 if s.pentagon else 4 if s.p1ffd is None else 7
+    h[30:35] = bytes([len(h) - 32, 0, s.pc & 255, s.pc >> 8, hw])
     h[35] = s.p7ffd if s.banks else 0
     if s.ay:
         h[37] = 4
@@ -211,7 +220,7 @@ class Paging:
         m = self.machine
         if not port & 1:
             self.border.append(v & 7)
-        is7ffd = (m == '128k' and port & 0x8002 == 0) or (m == 'plus3' and port & 0xc002 == 0x4000)
+        is7ffd = (m in ('128k', 'pentagon') and port & 0x8002 == 0) or (m == 'plus3' and port & 0xc002 == 0x4000)
         if is7ffd and not self.locked:
             self.page(v & 7)
             self.p7ffd, self.locked = v, bool(v & 0x20)
@@ -252,9 +261,10 @@ def check(kind, machine, how, target, exe=None):
             if kind in ('sna', 'shadow'):
                 sna2tape.write_sna(snap, path)
                 snap = sna2tape.load(path)
-            elif exe:
+            elif exe or kind == 'pent':
                 write_z80(snap, path)
                 snap = sna2tape.load(path)
+                assert snap.pentagon == (kind == 'pent')
         else:
             snap = sna2tape.load(kind)
         snap = sna2tape.for_target(snap, target)
@@ -357,8 +367,8 @@ def main():
     if args:
         jobs = [(f, opt['--machine'], 'tzx', opt['--target']) for f in args]
     else:
-        jobs = [(k, m, 'tzx', 'auto') for k in KINDS48 + ('lock48',) for m in ('48k', '128k', 'plus3')]
-        jobs += [(k, m, 'tzx', 'auto') for k in KINDS128[:-1] for m in ('128k', 'plus3')]
+        jobs = [(k, m, 'tzx', 'auto') for k in KINDS48 + ('lock48',) for m in ('48k', '128k', 'plus3', 'pentagon')]
+        jobs += [(k, m, 'tzx', 'auto') for k in KINDS128[:-1] for m in ('128k', 'plus3', 'pentagon')]
         jobs += [('roomy', '48k', 'wav', 'auto'), ('roomy', '128k', 'wav', 'auto'),
                  ('b128', '128k', 'wav', 'auto'), ('roomy', '48k', 'dropout', 'auto'),
                  ('b128', '48k', 'no128', 'auto')]

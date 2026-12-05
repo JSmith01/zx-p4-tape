@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Make a tape from a snapshot (.sna or .z80) of a 48K, 128K, +2, +2A or +3: a ROM-loaded BASIC
-program, then the snapshot in A1 blocks, which starts the game where the snapshot left it.
+"""Make a tape from a snapshot (.sna or .z80) of a 48K, 128K, +2, +2A, +3 or Pentagon 128: a ROM-loaded
+BASIC program, then the snapshot in A1 blocks, which starts the game where the snapshot left it.
 
     python3 dig/sna2tape.py game.z80 -o game.tzx      # or .pzx, .wav
     python3 dig/sna2tape.py game.sna -o game.tzx --rom standard
@@ -42,6 +42,10 @@ $TOOLS_PATH, as dig/make_show.py has them.
 the 48K ROM): then a 48K tape, which loads on a 48K too. --target 48k takes the 48K the Z80 sees of
 any 128K snapshot. A 128K tape on a 48K, or on a 128K locked in 48 BASIC, stops with 4 Out of memory
 before it loads anything.
+
+A Pentagon 128's snapshot is a 128K one: its tape loads on a Pentagon, and on a 128K, +2, +2A or +3 as
+well, where a game that counts on the Pentagon's timing (no contended memory, a longer frame) may run
+differently. A snapshot taken with the TR-DOS ROM paged in can't be restored, and is refused.
 """
 import argparse
 import concurrent.futures as cf
@@ -77,11 +81,13 @@ class Snap:
     """A machine state. ram is the 48K the Z80 sees, $4000-$FFFF: on a 128K, banks 5, 2 and the one
     paged at $C000. The registers have 8-bit names; sp is the stack pointer the game runs with, after a
     .sna's PC is popped. A 128K's state also has banks (0-7), p7ffd, and p1ffd for a +2A/+3 (or None);
-    ay is (its 16 registers, the one selected) where the snapshot has the AY's state."""
+    ay is (its 16 registers, the one selected) where the snapshot has the AY's state. pentagon: the
+    snapshot says it is a Pentagon 128's."""
 
-    def __init__(self, ram, banks=None, p7ffd=None, p1ffd=None, ay=None, **regs):
+    def __init__(self, ram, banks=None, p7ffd=None, p1ffd=None, ay=None, pentagon=False, **regs):
         self.ram = bytearray(ram)
         self.banks, self.p7ffd, self.p1ffd, self.ay = banks, p7ffd, p1ffd, ay
+        self.pentagon = pentagon
         self.r = dict(regs)
 
     def __getattr__(self, k):
@@ -92,18 +98,18 @@ class Snap:
 
     def as48(self):
         """The 48K the Z80 sees, as a 48K snapshot."""
-        return Snap(self.ram, ay=self.ay, **self.r)
+        return Snap(self.ram, ay=self.ay, pentagon=self.pentagon, **self.r)
 
     def locked48(self):
         """A 128K's paging locked as a 48K has it: bank 0, the normal screen, the 48K ROM."""
         return self.banks is not None and self.p7ffd & 0x3f == 0x30
 
 
-def snap128(banks, p7ffd, p1ffd=None, ay=None, **regs):
+def snap128(banks, p7ffd, p1ffd=None, ay=None, pentagon=False, **regs):
     banks = {b: bytes(banks[b]) for b in range(8)}
     if any(len(v) != 16384 for v in banks.values()):
         raise ValueError('a bank is short')
-    return Snap(banks[5] + banks[2] + banks[p7ffd & 7], banks, p7ffd, p1ffd, ay, **regs)
+    return Snap(banks[5] + banks[2] + banks[p7ffd & 7], banks, p7ffd, p1ffd, ay, pentagon, **regs)
 
 
 def _w(d, i):
@@ -128,6 +134,8 @@ def parse_sna(d):
         return Snap(ram, **regs)
     # 128K: banks 5, 2 and the one paged, PC, $7FFD, TR-DOS, then the others from bank 0 up
     regs['pc'], p7ffd = _w(d, 49179), d[49181]
+    if d[49182] & 1:
+        raise ValueError("a .sna taken with the TR-DOS ROM paged in, which a tape can't page")
     banks = {5: d[27:16411], 2: d[16411:32795]}
     banks.setdefault(p7ffd & 7, d[32795:49179])
     i = 49183
@@ -169,12 +177,14 @@ def parse_z80(d):
     regs['pc'] = _w(d, 32)
     hw = d[34]
     v3 = xlen != 23
-    # version 2: 3, 4 are 128K; version 3: 4-6 128K, 7, 8 +3, 12 +2, 13 +2A (9, 10: Pentagon, Scorpion)
+    # version 2: 3, 4 are 128K; version 3: 4-6 128K, 7, 8 +3, 12 +2, 13 +2A; both: 9 Pentagon 128
+    # (10, Scorpion 256, has other paging)
     plus3 = v3 and hw in (7, 8, 13)
-    is128 = hw in (3, 4) if not v3 else hw in (4, 5, 6, 7, 8, 12, 13)
+    pentagon = hw == 9
+    is128 = (hw in (3, 4) if not v3 else hw in (4, 5, 6, 7, 8, 12, 13)) or pentagon
     is48 = hw in (0, 1) or v3 and hw == 3
     if not is48 and not is128:
-        raise ValueError('a .z80 for hardware %d, not a 48K, 128K, +2, +2A or +3' % hw)
+        raise ValueError('a .z80 for hardware %d, not a 48K, 128K, +2, +2A, +3 or Pentagon 128' % hw)
     ay = (list(d[39:55]), d[38] & 15) if is128 or d[37] & 4 else None
     i, pages = 32 + xlen, {}
     while i + 3 <= len(d):
@@ -190,7 +200,7 @@ def parse_z80(d):
     p1ffd = d[86] if plus3 and xlen >= 55 else None
     if p1ffd is not None and p1ffd & 1:
         raise ValueError("a +3 snapshot in the +3's special paging mode")
-    return snap128({b: pages.get(b + 3, bytes(16384)) for b in range(8)}, d[35], p1ffd, ay, **regs)
+    return snap128({b: pages.get(b + 3, bytes(16384)) for b in range(8)}, d[35], p1ffd, ay, pentagon, **regs)
 
 
 def load(path):
@@ -772,7 +782,7 @@ def report(p, tape):
     secs = sum(make_show.tape_pulses(tape)) / 3_500_000
     rom = tape.map()[0]['start']
     lines = [
-        f'snapshot: {"128K" if s.banks else "48K"}, PC {s.pc:04x}, SP {s.sp:04x}, IM {s.im}, '
+        f'snapshot: {"128K" if s.banks else "48K"}{" of a Pentagon" if s.pentagon else ""}, PC {s.pc:04x}, SP {s.sp:04x}, IM {s.im}, '
         f'interrupts {"on" if s.iff1 else "off"}'
         + (f', $7FFD {s.p7ffd:02x}' if s.banks else '') + (f', $1FFD {s.p1ffd:02x}' if s.p1ffd is not None else '')
         + (', AY' if s.ay else ''),
@@ -791,6 +801,9 @@ def report(p, tape):
     if s.iff1 != s.iff2:
         lines.append('note: IFF2 differs from IFF1 in the snapshot; it starts with both '
                      + ('on' if s.iff1 else 'off'))
+    if s.pentagon:
+        lines.append("note: a Pentagon's snapshot: a game that counts on its timing may run differently "
+                     'on a 128K, +2, +2A or +3')
     if p.damage:
         lines.append(f'note: the fill of R changes {p.damage:.0f} weighted pixels of the screen')
     if getattr(p, 't_damage', 0):
@@ -800,7 +813,7 @@ def report(p, tape):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('snapshot', help='.sna or .z80: 48K, 128K, +2, +2A or +3')
+    ap.add_argument('snapshot', help='.sna or .z80: 48K, 128K, +2, +2A, +3 or Pentagon 128')
     ap.add_argument('-o', '--out', required=True, help='the tape: .tzx, .pzx or .wav')
     ap.add_argument('--rom', choices=list(make_show.LAYOUTS), default='fast',
                     help="the ROM stage: 'fast' (the default: F10 timing, short pauses) or 'standard'")

@@ -121,8 +121,8 @@ for `swiftc` and AVFoundation, and takes about a minute.
 
 ## Snapshots to tape
 
-`sna2tape.py` makes a tape of a snapshot, `.sna` or `.z80`, of a 48K, 128K, +2, +2A or +3, that loads
-with the A1 loader and starts the game where the snapshot left it:
+`sna2tape.py` makes a tape of a snapshot, `.sna` or `.z80`, of a 48K, 128K, +2, +2A, +3 or Pentagon 128,
+that loads with the A1 loader and starts the game where the snapshot left it:
 
 ```sh
 python3 dig/sna2tape.py game.z80 -o game.tzx                 # or .pzx, or .wav (--rate 48000)
@@ -180,6 +180,13 @@ then a 48K tape, which loads on a 48K too. `--target 48k` takes the 48K the Z80 
 snapshot. A 128K tape stops with `4 Out of memory` before it loads anything on a 48K, or on a 128K
 locked in 48 BASIC: its REM line checks that bank 1 is not bank 0.
 
+A Pentagon 128 needs nothing of its own. It decodes `$7FFD` as a 128K does, takes the `$1FFD` write as
+`$7FFD` as a 128K does, and has no contended memory, which the loaders don't count on. So a 128K tape
+loads on it, and a Pentagon's snapshot (a `.z80` for hardware 9, or a 128K `.sna`) makes an ordinary
+128K tape, which loads on a 128K, +2, +2A and +3 too. There a game that counts on the Pentagon's timing
+may run differently: the report says so. A `.sna` taken with the TR-DOS ROM paged in is refused, as a
+tape can't page that ROM back.
+
 On the 100 games of the [snapshot survey](../docs/experiments/sna-loader-room.md) from 1986-1988, the
 game starts 11.3-19.0 s after the tape does, 16.4 s in the median, about 7.4 s of it the ROM stage. 98
 find a run for R. In *The Great Escape*, the fill changes 77 weighted pixels (a one-pixel gap in each
@@ -190,16 +197,17 @@ weighted pixels), and three have SP at `$4002`, with T at the top of the screen.
 A1 blocks, and their games start 10.4-34.8 s after the tape does, 17.9 s in the median. All find a
 run for R.
 
-`make test-sna2tape` (also in `make test-dig`, about a minute) runs the tapes on the Z80 core for ten
-made-up snapshots, each sending the planner a different way. Each tape must also be the same bytes
-from `build/sna2tape` as from `sna2tape.py`: the TZX, and the WAV where the test plays one. The 48K ones run on a 48K, a 128K and a
-+3, the 128K ones on a 128K and a +3: the TZX's pulses, and a 44.1 kHz WAV through the player model.
-The core's memory is flat, so the test pages the banks itself. At the jump to the PC, every register
-must be the snapshot's, and all of RAM but T and a damaged R; on a 128K, all eight banks, `$7FFD`,
-`$1FFD`'s ROM bit and the AY's registers too. A dropout must stop the loader at its HALT, with a red
-border, and a 128K tape on a 48K must stop with `4 Out of memory`. `python3 tests/test_sna2tape.py
-game.z80 ...` runs real snapshots the same way (`--machine plus3` for the +3). All 436 above pass, and
-the 128K ones on the +3 as well.
+`make test-sna2tape` (also in `make test-dig`, about a minute) runs the tapes on the Z80 core for eleven
+made-up snapshots, each sending the planner a different way, one of them a Pentagon's `.z80`. The 48K
+ones run on a 48K, a 128K, a +3 and a Pentagon, the 128K ones on all but the 48K: the TZX's pulses, and
+a 44.1 kHz WAV through the player model. Each tape must also be the same bytes from `build/sna2tape` as
+from `sna2tape.py`: the TZX, and the WAV where the test plays one. The core's memory is flat, so the
+test pages the banks itself. At the jump to the PC, every register must be the snapshot's, and all of
+RAM but T and a damaged R; on a 128K, all eight banks, `$7FFD`, `$1FFD`'s ROM bit and the AY's
+registers too. A dropout must stop the loader at its HALT, with a red border, and a 128K tape on a 48K
+must stop with `4 Out of memory`. `python3 tests/test_sna2tape.py game.z80 ...` runs real snapshots the
+same way (`--machine plus3` or `pentagon` for those). All 436 above pass, the 128K ones on the +3 and
+the Pentagon as well, and so do the first sample's four Pentagon `.z80`s, on a 128K and a Pentagon.
 
 ## The probe tape: which profile your machine and player can take
 

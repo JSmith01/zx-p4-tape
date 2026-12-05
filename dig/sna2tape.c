@@ -1,6 +1,6 @@
 /*
- * sna2tape: a tape from a snapshot (.sna or .z80) of a 48K, 128K, +2, +2A or +3: a ROM-loaded BASIC
- * program, then the snapshot in A1 blocks, which starts the game where the snapshot left it.
+ * sna2tape: a tape from a snapshot (.sna or .z80) of a 48K, 128K, +2, +2A, +3 or Pentagon 128: a
+ * ROM-loaded BASIC program, then the snapshot in A1 blocks, which starts the game where the snapshot left it.
  *
  * The C port of dig/sna2tape.py, as one program with no tools to call: it packs with its own ZX0,
  * and writes the Z80 code itself, with the A1 loader and the ZX0 unpacker from
@@ -477,6 +477,7 @@ typedef struct {
     u8 banks[8][BANK];
     int p7ffd, p1ffd;           /* p1ffd -1: none */
     int has_ay, ay_sel;
+    int pentagon;               /* the snapshot says it is a Pentagon 128's */
     u8 ay[16];
     int a, f, b, c, d, e, h, l, a_, f_, b_, c_, d_, e_, h_, l_;
     int ix, iy, sp, pc, i, r, iff1, iff2, im, border;
@@ -518,6 +519,8 @@ static Snap *parse_sna(const u8 *d, long len)
     }
     /* 128K: banks 5, 2 and the one paged, PC, $7FFD, TR-DOS, then the others from bank 0 up */
     s->pc = w16(d, 49179);
+    if (d[49182] & 1)
+        die("a .sna taken with the TR-DOS ROM paged in, which a tape can't page");
     int p7ffd = d[49181], have[8] = {0};
     memcpy(s->banks[5], d + 27, BANK);
     memcpy(s->banks[2], d + 16411, BANK);
@@ -597,10 +600,12 @@ static Snap *parse_z80(const u8 *d, long len)
     s->pc = w16(d, 32);
     int hw = d[34], v3 = xlen != 23;
     int plus3 = v3 && (hw == 7 || hw == 8 || hw == 13);
-    int is128 = !v3 ? (hw == 3 || hw == 4) : (hw == 4 || hw == 5 || hw == 6 || hw == 7 || hw == 8 || hw == 12 || hw == 13);
+    s->pentagon = hw == 9;                      /* in versions 2 and 3; 10, Scorpion 256, pages otherwise */
+    int is128 = (!v3 ? (hw == 3 || hw == 4) : (hw == 4 || hw == 5 || hw == 6 || hw == 7 || hw == 8 || hw == 12 || hw == 13))
+                || s->pentagon;
     int is48 = hw == 0 || hw == 1 || (v3 && hw == 3);
     if (!is48 && !is128)
-        die("a .z80 for hardware %d, not a 48K, 128K, +2, +2A or +3", hw);
+        die("a .z80 for hardware %d, not a 48K, 128K, +2, +2A, +3 or Pentagon 128", hw);
     if (is128 || d[37] & 4) {
         s->has_ay = 1;
         memcpy(s->ay, d + 39, 16);
@@ -2107,8 +2112,8 @@ static void report(const Plan *p, const Tape *tp)
             total += it->pulses.p[k];
         total += (long)it->pause_ms * 3500;
     }
-    printf("snapshot: %s, PC %04x, SP %04x, IM %d, interrupts %s", s->m128 ? "128K" : "48K", s->pc, s->sp, s->im,
-           s->iff1 ? "on" : "off");
+    printf("snapshot: %s%s, PC %04x, SP %04x, IM %d, interrupts %s", s->m128 ? "128K" : "48K",
+           s->pentagon ? " of a Pentagon" : "", s->pc, s->sp, s->im, s->iff1 ? "on" : "off");
     if (s->m128)
         printf(", $7FFD %02x", s->p7ffd);
     if (s->p1ffd >= 0)
@@ -2134,6 +2139,9 @@ static void report(const Plan *p, const Tape *tp)
     printf("tape: %.1f s (ROM stage %.1f s)\n", total / 3500000.0, rom_t / (double)CLOCK);
     if (s->iff1 != s->iff2)
         printf("note: IFF2 differs from IFF1 in the snapshot; it starts with both %s\n", s->iff1 ? "on" : "off");
+    if (s->pentagon)
+        printf("note: a Pentagon's snapshot: a game that counts on its timing may run differently on a 128K, "
+               "+2, +2A or +3\n");
     if (p->damage)
         printf("note: the fill of R changes %.0f weighted pixels of the screen\n", p->damage);
     if (p->t_damage)
@@ -2146,8 +2154,9 @@ static const char USAGE[] =
     "usage: sna2tape SNAPSHOT -o OUT [--rom fast|standard] [--name NAME] [--rate HZ] [--quick]\n"
     "                [--target auto|48k|128k]\n"
     "\n"
-    "Make a tape from a snapshot (.sna or .z80) of a 48K, 128K, +2, +2A or +3: a ROM-loaded BASIC\n"
-    "program, then the snapshot in A1 blocks, which starts the game where the snapshot left it.\n"
+    "Make a tape from a snapshot (.sna or .z80) of a 48K, 128K, +2, +2A, +3 or Pentagon 128: a\n"
+    "ROM-loaded BASIC program, then the snapshot in A1 blocks, which starts the game where the\n"
+    "snapshot left it.\n"
     "\n"
     "  -o, --out OUT     the tape: .tzx, .pzx or .wav\n"
     "  --rom             the ROM stage: 'fast' (the default: F10 timing, short pauses) or 'standard'\n"
