@@ -15,6 +15,7 @@ Everything here has run only in simulation.
 | `digrun.py` | assembles the loader and runs it on the Z80 core (`sim/z80.py`) |
 | `eye.py` | the margin at every decision of a load, from the core's own sample times |
 | `sweep.py` | the margin swept over the player model's parameters |
+| `btpath.py` | A1 through a Bluetooth codec (SBC, AAC, aptX via ffmpeg) and a cassette deck's playback filters ([report](../docs/experiments/bluetooth-deck.md)) |
 | `probe.py` | the probe tape: what a real EAR input does, and which profile would load (below) |
 | `probe.asm` | the probe's Z80 program, as `probe.py` writes it (do not edit) |
 | `nrz.py` | run-length and byte-burst NRZ in the player model, Python readers only (`make dig-nrz`) |
