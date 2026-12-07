@@ -3,13 +3,14 @@ PYTHON ?= python3
 SJASMPLUS ?= $(TOOLS_PATH)/sjasmplus/sjasmplus
 ZESARUX ?= $(TOOLS_PATH)/zesarux/zesarux
 ZX0 ?= $(TOOLS_PATH)/z88dk/bin/z88dk-zx0
+CC ?= cc
 export SJASMPLUS ZX0 TOOLS_PATH
 
 # Default library build for programs that link binaries rather than INCLUDE
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes videos timing test test-quick clean
+.PHONY: all lib example tapes videos timing test test-quick test-dig test-probe test-digshow test-sna2tape sna2tape sna2tape-blobs test-romfast dig-sweep dig-probe dig-nrz dig-show dig-romfast dig-video clean
 
 all: lib example
 
@@ -60,6 +61,84 @@ test-quick:
 	$(PYTHON) tests/test_p4save.py --quick
 	$(PYTHON) tests/test_roundtrip.py
 	$(PYTHON) tests/test_build.py
+
+# The digital max-speed loader (experiment): dig/README.md.
+test-dig:
+	$(PYTHON) tests/test_dig.py
+	$(PYTHON) tests/test_probe.py --quick
+	$(PYTHON) tests/test_nrz.py
+	$(DIG_ENV) $(PYTHON) tests/test_romfast.py
+	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
+	$(MAKE) test-sna2tape
+
+# The probe tape, with its comparison against the loader on the player model
+# (a few minutes).
+test-probe:
+	$(PYTHON) tests/test_probe.py
+
+# The probe tape: build/dig/probe-44k.wav, probe-48k.wav, probe.tzx, probe.pzx.
+dig-probe:
+	$(PYTHON) dig/probe.py --out build/dig
+
+# NRZ (run-length and byte-burst) in the player model: build/dig/nrz.json,
+# nrz-lengths.json and the write-up's tables in nrz-report.md (about 5 minutes).
+dig-nrz:
+	mkdir -p build/dig
+	$(PYTHON) dig/nrz.py --seeds 3 --json build/dig/nrz.json > build/dig/nrz.md
+	$(PYTHON) dig/nrz.py --seeds 2 --lengths build/dig/nrz-lengths.json
+	$(PYTHON) dig/nrz.py --report build/dig/nrz.json > build/dig/nrz-report.md
+
+dig-sweep:
+	mkdir -p build/dig
+	$(PYTHON) dig/sweep.py --seeds 3 --json build/dig/sweep.json
+
+# The demo with its screen and block in A1 (dig/show.asm): build/dig/show/
+# digshow.tzx, digshow.pzx, digshow-44k.wav, digshow-48k.wav.
+DIG_ENV = TOOLS_PATH="$(TOOLS_PATH)" ZX_ROM48="$(TOOLS_PATH)/zesarux/48.rom"
+dig-show:
+	$(DIG_ENV) $(PYTHON) dig/make_show.py --out build/dig/show
+
+# That tape loaded and played on the Z80 core: TZX pulses and both WAVs
+# through the player model, 48K, 128K and +3 (about 20 s; also in test-dig).
+test-digshow:
+	$(DIG_ENV) $(PYTHON) tests/test_digshow.py
+
+# Snapshots to tape (dig/sna2tape.py): made-up 48K and 128K snapshots loaded and
+# started on the Z80 core, 48K, 128K and +3, each tape the same bytes from the C
+# program as from the Python (about a minute; also in test-dig).
+test-sna2tape: build/sna2tape
+	$(DIG_ENV) $(PYTHON) tests/test_sna2tape.py --exe build/sna2tape
+
+# The same tool as one program, build/sna2tape: it needs a C compiler and zlib,
+# no assembler or packer. Copy it anywhere.
+sna2tape: build/sna2tape
+
+build/sna2tape: dig/sna2tape.c dig/sna2tape_blobs.h
+	mkdir -p build
+	$(CC) -O2 -Wall -o $@ dig/sna2tape.c -lz -lm -lpthread
+
+# Its pre-assembled code, after a change to dig/digload.asm, dzx0_standard.asm or
+# example/make_example.py's BASIC line (needs sjasmplus).
+sna2tape-blobs:
+	$(DIG_ENV) $(PYTHON) dig/gen_sna2tape_blobs.py
+
+# The fast ROM stage (dig/romfast.py): LD-BYTES on the core against each
+# timing (about 30 s; also in test-dig), and its margins swept through the
+# player model into build/dig/romfast-sweep.md (about 10 minutes).
+test-romfast:
+	$(DIG_ENV) $(PYTHON) tests/test_romfast.py
+
+dig-romfast:
+	mkdir -p build/dig
+	$(DIG_ENV) $(PYTHON) dig/romfast.py --sweep --seeds 2 --timings standard,F14,F10,F5 \
+		--json build/dig/romfast-sweep.json > build/dig/romfast-sweep.md
+
+# A video of it on the Z80 core (macOS): build/dig/digshow.mov and .png
+# (a few minutes).
+dig-video:
+	$(DIG_ENV) $(PYTHON) dig/video.py --out build/dig/video
+	swiftc -O dig/encode_video.swift -o build/dig/encode_video
+	build/dig/encode_video build/dig/video build/dig/digshow.mov 40
 
 clean:
 	rm -rf build
