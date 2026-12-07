@@ -90,9 +90,70 @@ fails, with hundreds of edges lost. 288 + k·192 does not fit the generator's sy
    USB-C/Lightning adapter, with no equaliser. Inject after the deck's playback filters, or straight
    into the +2's EAR path. This is the fix the model supports for A1 as it is.
 2. **If Bluetooth has to stay,** a slow profile such as 240 + k·160 (14.6 kbps) survives SBC
-   bitpool 53 and the deck filters tried, but not bitpool 35 with a deck filter. It would need its
-   own tapes, and a check on real hardware first.
+   bitpool 53 and the deck filters tried, but not bitpool 35 with a deck filter. It needs its own
+   tapes (below), and a check on real hardware.
 3. **The probe tape** played over the same path measures what the reporter's +2 actually does.
+
+## Demo tapes for the reporter
+
+`make dig-show-bt` builds the demo tape (`dig/make_show.py`) in two new profiles, `BT1` (144 + k·128,
+20.8 kbps) and `BT2` (240 + k·160, 14.6 kbps). Each has its own loader in the REM line: 941 and
+1,015 bytes, 636 and 642 packed. The layout, `bt`, is chosen for this path:
+
+- **The ROM blocks at the ROM's own timing**, which the reporter's path already loads, not the
+  shortened F10 stage. The ROM stage takes 11.2 s.
+- **The short pauses of the fast layout**, so a receiver has little silence to mute on.
+- **Digital pilots of 2,048 halves instead of 1,024.** The loader locks after 32 halves and measures
+  on 256, so a receiver that fades in can lose up to about 0.35 s of pilot.
+
+| tape | length | the show starts | files |
+|---|---|---|---|
+| BT1, 20.8 kbps | 18.3 s | 19.5 s after the tape does | [TZX](../../tapes/digital-bt1.tzx), [PZX](../../tapes/digital-bt1.pzx) |
+| BT2, 14.6 kbps | 21.2 s | 22.4 s | [TZX](../../tapes/digital-bt2.tzx), [PZX](../../tapes/digital-bt2.pzx) |
+
+The WAVs are the ones to play, and they are not in the repository: `make dig-show-bt` writes them
+to `build/dig/show-bt1/` and `show-bt2/` as `digshow-44k.wav` and `digshow-48k.wav`. A1-family
+tapes place edges between samples, and a TZX-to-WAV tool rounds them to whole samples.
+
+`make test-digshow-bt` runs `tests/test_digshow.py --profile BTn --layout bt --bt`. It boots the 48K ROM
+on the Z80 core, types `LOAD ""` and plays the whole tape, as for A1, through the codec and deck as
+well. The A1 tape's runs are there for comparison. ok is a load that reaches the show with the
+screen and the block right; R is `R Tape loading error`:
+
+| channel (48K / 128K) | A1 (fast layout) | BT1 | BT2 |
+|---|---|---|---|
+| TZX, the WAVs through the base player, +3, SPACE, dropout | all pass | all pass | all pass |
+| 44.1 kHz, SBC 328k, wired | R / R | ok / ok | ok / ok |
+| 44.1 kHz, SBC 328k, lp 10k + hp 200 | R / R | R / R | R / R |
+| 44.1 kHz, SBC 328k, lp 7k | R / R | R / R | R / ok |
+| 44.1 kHz, SBC 229k, wired | R / R | R / R | R / R |
+| 44.1 kHz, AAC 256k, wired | ok / R | R / R | ok / ok |
+| 44.1 kHz, AAC 256k, lp 10k + hp 200 | R / R | R / R | ok / ok |
+| 48 kHz, SBC 328k, wired | R / R | ok / ok | ok / ok |
+| 48 kHz, SBC 328k, lp 10k + hp 200 | R / R | R / R | ok / ok |
+| 48 kHz, AAC 256k, wired | ok / ok | ok / ok | ok / ok |
+| 48 kHz, AAC 256k, lp 10k + hp 200 | R / R | R / R | ok / ok |
+
+The whole tape is harder than the 1 KB random blocks above, for two reasons:
+
+- **The thresholds sit 12 T early.** An edge can come at most about D/2 − 12 T early, so 52 T for
+  BT1 and 68 T for BT2, not D/2.
+- **The demo's own blocks have heavier tails.** In the BT1 AAC case one half of the screen comes
+  through 56 T early, and that is enough. The worst block is the code, which is random-like, with
+  data halves −72 to +63 T off in BT2 through SBC 328k with lp 10k and hp 200 at 44.1 kHz.
+
+Most of that error is the 200 Hz coupling, not the codec. The halves of an A1-family byte are not
+balanced, the coupling turns that into baseline wander, and longer halves wander more. A slower
+profile of the same kind therefore stops helping. BT2 is also at the format's limit: its longest
+half, 720 T, is the pilot's, and 288 + k·192 doesn't fit the generator's sync window. Getting much past
+this needs a DC-free coding, for example a symbol as a full period of two equal halves, as P4 does,
+and a new loader.
+
+**What to send the reporter:** BT2 first, then BT1. Play the WAV from the phone over the same
+Bluetooth link, at the volume the ROM tapes load at, with any equaliser or sound effects off. If the
+44.1 kHz file fails, try the 48 kHz one: the phone resamples it to whatever rate the link runs at.
+What it reports, and when, says which block failed: the code block about 12 s into the tape, the
+screen about 14 to 15 s, the 14 KB block at the end.
 
 ## Caveats
 

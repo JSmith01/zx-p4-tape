@@ -77,6 +77,10 @@ PROFILES = {
     'A6': Profile('A6', 120, 64),
     'A7': Profile('A7', 144, 64),
     'A8': Profile('A8', 96, 72),
+    # Slower, for a Bluetooth link (SBC) and a deck amplifier before the EAR
+    # input (docs/experiments/bluetooth-deck.md)
+    'BT1': Profile('BT1', 144, 128),
+    'BT2': Profile('BT2', 240, 160),
     'W44': _whole('W44', 44100),
     'W48': _whole('W48', 48000),
 }

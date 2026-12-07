@@ -21,7 +21,15 @@ block.
 All of it is simulation.
 
     python3 tests/test_digshow.py       # about 20 s on 10 cores; or make test-digshow
+
+With --profile and --layout it runs another profile's tape (make_show.py's
+options) the same way. --bt adds the WAVs through a Bluetooth codec and a
+deck's playback filters first (dig/btpath.py), for the BT profiles:
+
+    python3 tests/test_digshow.py --profile BT2 --layout bt --bt
 """
+
+import argparse
 
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -33,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'sim'), str(ROOT / 'dig'), str(ROOT / 'tools'), str(ROOT / 'tests'),
                 str(ROOT / 'example'), str(ROOT / 'example' / 'w87')]
 
+import btpath                                           # noqa: E402
 import digital                                          # noqa: E402
 import digtape                                          # noqa: E402
 import figure                                           # noqa: E402
@@ -57,11 +66,18 @@ def signal(tape, how, machine, tmp):
     clock = CLOCKS[machine]
     if how == 'tzx':
         return digital.ideal(make_show.tape_pulses(tape), clock=clock)
-    rate = int(how[4:])
+    # 'wav RATE', or 'wav RATE, CODEC, DECK' through dig/btpath.py's codec and deck
+    rate, *bt = how[4:].split(', ')
+    rate = int(rate)
     path = Path(tmp) / f'{rate}.wav'
     tape.write_wav(path, rate)
     r, x = digtape.read_wav(path)
-    return digital.Samples(x, digital.Player(rate=r, clock=clock)).signal()
+    if bt:
+        x = btpath.codec(x, r, bt[0])
+    smp = digital.Samples(x, digital.Player(rate=r, clock=clock))
+    if bt:
+        smp.wave = btpath.deck(smp.wave, btpath.DECKS[bt[1]], r * digital.OVERSAMPLE)
+    return smp.signal()
 
 
 def screen_ok(cpu, scr):
@@ -83,12 +99,16 @@ REPORT_D = 0x0c                                         # D BREAK - CONT repeats
 
 
 def run(job):
-    how, machine, case = job
+    how, machine, case, profile, layout = job
     name = f'show tape, {how}, {machine}' + {'': '', 'space': ", SPACE before the code's pilot",
                                              'dropout': ', a dropout in the 14 KB block'}[case]
     stop_early = case == 'space'
     with tempfile.TemporaryDirectory() as tmp:
-        tape = make_show.build(Path(tmp), layout=STOP_LAYOUT if stop_early else make_show.DEFAULT_LAYOUT)
+        lay = make_show.LAYOUTS[layout]
+        if stop_early:
+            lay = make_show.Layout(lay.rom, header=lay.header, basic=STOP_LAYOUT.basic, between=lay.between,
+                                   end=lay.end, pilot=lay.pilot)
+        tape = make_show.build(Path(tmp), profile, lay)
         sym = symbols(Path(tmp) / 'digshow.sym')
         scr = (Path(tmp) / 'screen.scr').read_bytes()
         data = (Path(tmp) / 'data.bin').read_bytes()
@@ -131,10 +151,22 @@ def run(job):
                       f'{(cpu.t - t0) / CLOCKS[machine]:.1f} s')
 
 
+BT_CHANNELS = [f'wav {r}, {c}, {d}' for r in (44100, 48000) for c in ('sbc 328k', 'aac 256k')
+               for d in ('wired', 'lp 10k hp 200')] + ['wav 44100, sbc 328k, lp 7k', 'wav 44100, sbc 229k, wired']
+
+
 def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument('--profile', default='A1')
+    ap.add_argument('--layout', default=make_show.DEFAULT_LAYOUT, choices=list(make_show.LAYOUTS))
+    ap.add_argument('--bt', action='store_true', help='also through a Bluetooth codec and deck filters')
+    a = ap.parse_args()
     jobs = [(how, m, '') for how in ('tzx', 'wav 44100', 'wav 48000') for m in ('48k', '128k')]
     jobs += [('tzx', 'plus3', ''), ('wav 44100', 'plus3', ''), ('tzx', '48k', 'space'),
              ('tzx', '48k', 'dropout'), ('wav 48000', '128k', 'dropout')]
+    if a.bt:
+        jobs += [(how, m, '') for how in BT_CHANNELS for m in ('48k', '128k')]
+    jobs = [j + (a.profile, a.layout) for j in jobs]
     with ProcessPoolExecutor() as pool:
         results = list(pool.map(run, jobs))
     failed = 0

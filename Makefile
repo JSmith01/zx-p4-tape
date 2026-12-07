@@ -10,7 +10,7 @@ export SJASMPLUS ZX0 TOOLS_PATH
 # the source: see docs/integration.md for every option.
 P4BUILD_ARGS ?= --org 0x8000 --work 0xb000 --parbuf 0xa000 --save
 
-.PHONY: all lib example tapes videos timing test test-quick test-dig test-probe test-digshow test-sna2tape sna2tape sna2tape-blobs test-romfast dig-sweep dig-probe dig-nrz dig-show dig-romfast dig-video clean
+.PHONY: all lib example tapes videos timing test test-quick test-dig test-probe test-digshow test-sna2tape sna2tape sna2tape-blobs test-romfast dig-sweep dig-probe dig-nrz dig-show dig-show-bt test-digshow-bt dig-romfast dig-video clean
 
 all: lib example
 
@@ -97,6 +97,25 @@ dig-sweep:
 DIG_ENV = TOOLS_PATH="$(TOOLS_PATH)" ZX_ROM48="$(TOOLS_PATH)/zesarux/48.rom"
 dig-show:
 	$(DIG_ENV) $(PYTHON) dig/make_show.py --out build/dig/show
+
+# The same demo for a Bluetooth link into a deck, in the slower BT1 (20.8 kbps)
+# and BT2 (14.6 kbps) profiles, with the ROM's own timing and twice the pilot
+# (docs/experiments/bluetooth-deck.md): build/dig/show-bt1/ and show-bt2/,
+# with their WAVs, which a TZX-to-WAV tool can't make. The TZX and PZX are
+# copied to tapes/.
+dig-show-bt:
+	$(DIG_ENV) $(PYTHON) dig/make_show.py --profile BT1 --layout bt --out build/dig/show-bt1
+	$(DIG_ENV) $(PYTHON) dig/make_show.py --profile BT2 --layout bt --out build/dig/show-bt2
+	for p in bt1 bt2; do \
+	  cp build/dig/show-$$p/digshow.tzx tapes/digital-$$p.tzx; \
+	  cp build/dig/show-$$p/digshow.pzx tapes/digital-$$p.pzx; \
+	done
+
+# Those tapes through SBC, AAC and deck filters as well as the player model
+# (about a minute each).
+test-digshow-bt:
+	$(DIG_ENV) $(PYTHON) tests/test_digshow.py --profile BT1 --layout bt --bt
+	$(DIG_ENV) $(PYTHON) tests/test_digshow.py --profile BT2 --layout bt --bt
 
 # That tape loaded and played on the Z80 core: TZX pulses and both WAVs
 # through the player model, 48K, 128K and +3 (about 20 s; also in test-dig).
