@@ -124,8 +124,7 @@ for `swiftc` and AVFoundation, and takes about a minute.
 
 `make dig-show-bt` builds the same demo in the slower `BT1` (20.8 kbps) and `BT2` (14.6 kbps) profiles,
 with the `bt` layout: the ROM blocks at the ROM's own timing, short pauses and digital pilots twice as
-long. It copies their TZX and PZX to `tapes/digital-bt1.*` and `digital-bt2.*`; the WAVs to play
-stay in `build/dig/show-bt1/` and `show-bt2/`. `make test-digshow-bt`
+long, into `build/dig/show-bt1/` and `show-bt2/`, WAVs included. `make test-digshow-bt`
 also plays them through SBC, AAC and deck filters. Why and how they fare:
 [docs/experiments/bluetooth-deck.md](../docs/experiments/bluetooth-deck.md#demo-tapes-for-the-reporter).
 `make_show.py --profile` takes any profile; each tape gets the loader generated for its profile.
